@@ -1,0 +1,532 @@
+#!/bin/bash
+#===============================================================================
+# TAK Server Docker Deployment Script
+# Unified installer for AMD64 and ARM64 architectures
+#
+# Usage: sudo ./deploy-tak.sh <takserver-docker-X.X-RELEASE.zip>
+#===============================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOGFILE="/tmp/tak-deploy-$(date +%Y%m%d-%H%M%S).log"
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+log()  { echo -e "[$(date +%T)] $*" | tee -a "$LOGFILE"; }
+info() { echo -e "${CYAN}[INFO]${NC} $*" | tee -a "$LOGFILE"; }
+ok()   { echo -e "${GREEN}[OK]${NC} $*" | tee -a "$LOGFILE"; }
+warn() { echo -e "${YELLOW}[WARN]${NC} $*" | tee -a "$LOGFILE"; }
+err()  { echo -e "${RED}[ERROR]${NC} $*" | tee -a "$LOGFILE"; }
+
+abort() {
+    err "$1"
+    echo -e "${RED}Deployment aborted. See log: ${LOGFILE}${NC}"
+    exit 1
+}
+
+#===============================================================================
+# PREREQUISITE CHECKS
+#===============================================================================
+check_root() {
+    if [[ $EUID -ne 0 ]]; then
+        abort "This script must be run as root (use sudo)."
+    fi
+}
+
+detect_arch() {
+    local machine
+    machine=$(uname -m)
+    case "$machine" in
+        x86_64|amd64)   TAK_ARCH="amd64" ;;
+        aarch64|arm64)   TAK_ARCH="arm64" ;;
+        *)               abort "Unsupported architecture: $machine" ;;
+    esac
+    ok "Architecture detected: ${TAK_ARCH}"
+}
+
+check_docker() {
+    if ! command -v docker &>/dev/null; then
+        abort "Docker is not installed. Install Docker first: https://docs.docker.com/engine/install/"
+    fi
+    if ! docker compose version &>/dev/null 2>&1; then
+        if ! docker-compose version &>/dev/null 2>&1; then
+            abort "Docker Compose is not available. Install the docker-compose-plugin."
+        fi
+        COMPOSE_CMD="docker-compose"
+    else
+        COMPOSE_CMD="docker compose"
+    fi
+    if ! systemctl is-active --quiet docker 2>/dev/null; then
+        warn "Docker service is not running. Starting..."
+        systemctl start docker
+        sleep 2
+    fi
+    ok "Docker is ready (compose: ${COMPOSE_CMD})"
+}
+
+check_dependencies() {
+    local missing=()
+    for cmd in unzip zip openssl curl; do
+        if ! command -v "$cmd" &>/dev/null; then
+            missing+=("$cmd")
+        fi
+    done
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        info "Installing missing dependencies: ${missing[*]}"
+        if command -v apt-get &>/dev/null; then
+            apt-get update -qq && apt-get install -y -qq "${missing[@]}" 2>&1 | tee -a "$LOGFILE"
+        elif command -v dnf &>/dev/null; then
+            dnf install -y -q "${missing[@]}" 2>&1 | tee -a "$LOGFILE"
+        else
+            abort "Cannot install dependencies. Please install manually: ${missing[*]}"
+        fi
+    fi
+    ok "All dependencies present"
+}
+
+check_ports() {
+    local ports=(5432 8089 8443 8444 8446 9000 9001)
+    local blocked=()
+    for port in "${ports[@]}"; do
+        if ss -tlnp 2>/dev/null | grep -q ":${port} " || \
+           netstat -tlnp 2>/dev/null | grep -q ":${port} "; then
+            blocked+=("$port")
+        fi
+    done
+    if [[ ${#blocked[@]} -gt 0 ]]; then
+        warn "The following ports are already in use: ${blocked[*]}"
+        read -rp "Continue anyway? (y/n): " confirm
+        if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+            abort "Ports in use. Free them and try again."
+        fi
+    fi
+}
+
+#===============================================================================
+# INTERACTIVE CONFIGURATION
+#===============================================================================
+banner() {
+    echo -e "${BOLD}${CYAN}"
+    echo "==========================================================="
+    echo "        TAK Server Docker Deployment"
+    echo "        Unified ARM64 / AMD64 Installer"
+    echo "==========================================================="
+    echo -e "${NC}"
+}
+
+prompt_value() {
+    local prompt="$1"
+    local default="$2"
+    local result
+    if [[ -n "$default" ]]; then
+        read -rp "$(echo -e "${YELLOW}${prompt}${NC} [${default}]: ")" result
+        echo "${result:-$default}"
+    else
+        read -rp "$(echo -e "${YELLOW}${prompt}${NC}: ")" result
+        echo "$result"
+    fi
+}
+
+prompt_password() {
+    local prompt="$1"
+    local default="$2"
+    local result
+    read -rp "$(echo -e "${YELLOW}${prompt}${NC} [${default}]: ")" result
+    echo "${result:-$default}"
+}
+
+prompt_yesno() {
+    local prompt="$1"
+    local default="${2:-y}"
+    local result
+    read -rp "$(echo -e "${YELLOW}${prompt}${NC} (y/n) [${default}]: ")" result
+    result="${result:-$default}"
+    [[ "$result" =~ ^[Yy]$ ]]
+}
+
+configure_server() {
+    echo ""
+    echo -e "${BOLD}--- Server Configuration ---${NC}"
+    TAK_SERVER_NAME=$(prompt_value "TAK Server Name (used in certificates)" "$(hostname)")
+
+    echo ""
+    echo -e "${BOLD}--- Certificate Metadata (cert-metadata.sh) ---${NC}"
+    echo -e "${CYAN}This information identifies your certificates via Distinguished Name.${NC}"
+
+    CERT_COUNTRY=$(prompt_value "Country (2-letter code)" "GB")
+    CERT_STATE=$(prompt_value "State/Province" "England")
+    CERT_CITY=$(prompt_value "City" "London")
+    CERT_ORG=$(prompt_value "Organisation" "TAK")
+    CERT_OU=$(prompt_value "Organisational Unit" "TAK")
+
+    echo ""
+    echo -e "${BOLD}--- Certificate Authority ---${NC}"
+    ROOT_CA_NAME=$(prompt_value "Root CA Name (blank for auto-generated)" "")
+    if [[ -z "$ROOT_CA_NAME" ]]; then
+        ROOT_CA_NAME="$(openssl rand -hex 6 | tr '[:lower:]' '[:upper:]')-ROOT-CA"
+    else
+        ROOT_CA_NAME="${ROOT_CA_NAME// /-}"
+        ROOT_CA_NAME=$(echo "$ROOT_CA_NAME" | tr '[:lower:]' '[:upper:]')
+    fi
+    info "Root CA: ${ROOT_CA_NAME}"
+
+    INT_CA_NAME=$(prompt_value "Intermediate CA Name (blank for auto-generated)" "")
+    if [[ -z "$INT_CA_NAME" ]]; then
+        INT_CA_NAME="$(openssl rand -hex 6 | tr '[:lower:]' '[:upper:]')-INT-CA"
+    else
+        INT_CA_NAME="${INT_CA_NAME// /-}"
+        INT_CA_NAME=$(echo "$INT_CA_NAME" | tr '[:lower:]' '[:upper:]')
+    fi
+    info "Intermediate CA: ${INT_CA_NAME}"
+
+    echo ""
+    echo -e "${BOLD}--- Security ---${NC}"
+    DEFAULT_CERT_PASS="atakatak"
+    CERT_PASS=$(prompt_password "Certificate password" "$DEFAULT_CERT_PASS")
+
+    DB_PASSWORD=$(openssl rand -base64 18 | tr -dc 'a-zA-Z0-9' | head -c 20)
+    info "PostgreSQL password auto-generated (shown at end)"
+
+    echo ""
+    echo -e "${BOLD}--- Networking ---${NC}"
+    HOST_IP=$(ip -4 addr show "$(ip route | awk '/default/ {print $5; exit}')" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 || echo "0.0.0.0")
+    HOST_IP=$(prompt_value "Server IP address" "$HOST_IP")
+
+    echo ""
+    echo -e "${BOLD}--- Optional Features ---${NC}"
+    if prompt_yesno "Enable Certificate Auto-Enrollment?" "y"; then
+        CERT_ENROLLMENT="true"
+    else
+        CERT_ENROLLMENT="false"
+    fi
+
+    if prompt_yesno "Enable Federation (server-to-server)?" "n"; then
+        FEDERATION="true"
+    else
+        FEDERATION="false"
+    fi
+}
+
+confirm_config() {
+    echo ""
+    echo -e "${BOLD}${CYAN}==========================================================${NC}"
+    echo -e "${BOLD}            CONFIGURATION SUMMARY${NC}"
+    echo -e "${BOLD}${CYAN}==========================================================${NC}"
+    echo -e "  Architecture:         ${GREEN}${TAK_ARCH}${NC}"
+    echo -e "  Server Name:          ${GREEN}${TAK_SERVER_NAME}${NC}"
+    echo -e "  Server IP:            ${GREEN}${HOST_IP}${NC}"
+    echo ""
+    echo -e "  ${BOLD}Certificate Metadata:${NC}"
+    echo -e "    Country:            ${CERT_COUNTRY}"
+    echo -e "    State:              ${CERT_STATE}"
+    echo -e "    City:               ${CERT_CITY}"
+    echo -e "    Organisation:       ${CERT_ORG}"
+    echo -e "    Org Unit:           ${CERT_OU}"
+    echo ""
+    echo -e "  Root CA:              ${ROOT_CA_NAME}"
+    echo -e "  Intermediate CA:      ${INT_CA_NAME}"
+    echo -e "  Certificate Password: ${CERT_PASS}"
+    echo ""
+    echo -e "  Auto-Enrollment:      ${CERT_ENROLLMENT}"
+    echo -e "  Federation:           ${FEDERATION}"
+    echo -e "${BOLD}${CYAN}==========================================================${NC}"
+    echo ""
+
+    if ! prompt_yesno "Proceed with this configuration?" "y"; then
+        info "Restarting configuration..."
+        configure_server
+        confirm_config
+    fi
+}
+
+#===============================================================================
+# EXTRACTION AND SETUP
+#===============================================================================
+extract_release() {
+    local zip_file="$1"
+    local zip_name
+    zip_name=$(basename "$zip_file" .zip)
+
+    info "Extracting ${zip_file}..."
+    unzip -o "$zip_file" -d "$SCRIPT_DIR" 2>&1 | tee -a "$LOGFILE"
+
+    # The ZIP typically extracts to a directory named like the zip
+    if [[ -d "${SCRIPT_DIR}/${zip_name}" ]]; then
+        TAK_RELEASE_DIR="${SCRIPT_DIR}/${zip_name}"
+    else
+        # Try to find the extracted directory
+        TAK_RELEASE_DIR=$(find "$SCRIPT_DIR" -maxdepth 1 -type d -name 'takserver-docker-*' | sort -r | head -1)
+    fi
+
+    if [[ -z "$TAK_RELEASE_DIR" || ! -d "$TAK_RELEASE_DIR" ]]; then
+        abort "Could not locate extracted TAK Server release directory."
+    fi
+
+    # Verify architecture-specific Dockerfiles exist
+    if [[ ! -f "${TAK_RELEASE_DIR}/docker/${TAK_ARCH}/Dockerfile.takserver" ]]; then
+        abort "Dockerfile not found for ${TAK_ARCH} at: ${TAK_RELEASE_DIR}/docker/${TAK_ARCH}/"
+    fi
+
+    ok "Release extracted to: ${TAK_RELEASE_DIR}"
+}
+
+setup_working_directory() {
+    info "Setting up working directory..."
+
+    # Copy docker-compose and configs into the release directory
+    cp "${SCRIPT_DIR}/docker-compose.yml" "${TAK_RELEASE_DIR}/docker-compose.yml"
+    cp "${SCRIPT_DIR}/postgresql.conf" "${TAK_RELEASE_DIR}/postgresql.conf"
+
+    # Create .env file with architecture and DB password
+    cat > "${TAK_RELEASE_DIR}/.env" <<EOF
+TAK_ARCH=${TAK_ARCH}
+POSTGRES_PASSWORD=${DB_PASSWORD}
+EOF
+
+    # Configure CoreConfig.xml from template
+    local server_id
+    server_id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16)
+
+    local tak_version=""
+    if [[ -f "${TAK_RELEASE_DIR}/tak/CoreConfig.example.xml" ]]; then
+        tak_version=$(grep -oP 'version="[^"]*"' "${TAK_RELEASE_DIR}/tak/CoreConfig.example.xml" | head -1 | sed 's/version="//;s/"//')
+    fi
+    tak_version="${tak_version:-5.5-RELEASE}"
+
+    # Build CoreConfig from template
+    sed -e "s|__SERVER_ID__|${server_id}|g" \
+        -e "s|__TAK_VERSION__|${tak_version}|g" \
+        -e "s|__DB_PASSWORD__|${DB_PASSWORD}|g" \
+        -e "s|__HOST_IP__|${HOST_IP}|g" \
+        -e "s|__CERT_ORG__|${CERT_ORG}|g" \
+        -e "s|__CERT_OU__|${CERT_OU}|g" \
+        -e "s|__HOSTNAME__|${TAK_SERVER_NAME}|g" \
+        -e "s|__CERT_PASS__|${CERT_PASS}|g" \
+        -e "s|__TRUSTSTORE__|truststore-${INT_CA_NAME}|g" \
+        "${SCRIPT_DIR}/CoreConfig.xml.template" > "${TAK_RELEASE_DIR}/tak/CoreConfig.xml"
+
+    # Also update the example config for reference
+    if [[ -f "${TAK_RELEASE_DIR}/tak/CoreConfig.example.xml" ]]; then
+        cp "${TAK_RELEASE_DIR}/tak/CoreConfig.xml" "${TAK_RELEASE_DIR}/tak/CoreConfig.example.xml"
+    fi
+
+    # Update cert-metadata.sh
+    local cert_meta="${TAK_RELEASE_DIR}/tak/certs/cert-metadata.sh"
+    if [[ -f "$cert_meta" ]]; then
+        info "Updating cert-metadata.sh..."
+        sed -i "s/^COUNTRY=.*/COUNTRY='${CERT_COUNTRY}'/" "$cert_meta"
+        sed -i "s/^STATE=.*/STATE='${CERT_STATE}'/" "$cert_meta"
+        sed -i "s/^CITY=.*/CITY='${CERT_CITY}'/" "$cert_meta"
+        sed -i "s/^ORGANIZATION=.*/ORGANIZATION='${CERT_ORG}'/" "$cert_meta"
+        sed -i "s/^ORGANIZATIONAL_UNIT=.*/ORGANIZATIONAL_UNIT='${CERT_OU}'/" "$cert_meta"
+        if [[ "$CERT_PASS" != "atakatak" ]]; then
+            sed -i "s/atakatak/${CERT_PASS}/g" "$cert_meta"
+        fi
+    fi
+
+    ok "Working directory configured"
+}
+
+#===============================================================================
+# DOCKER BUILD AND LAUNCH
+#===============================================================================
+build_and_start() {
+    info "Building Docker containers for ${TAK_ARCH}..."
+    cd "${TAK_RELEASE_DIR}"
+
+    export TAK_ARCH
+    ${COMPOSE_CMD} build 2>&1 | tee -a "$LOGFILE"
+    ok "Containers built"
+
+    info "Starting TAK Server containers..."
+    ${COMPOSE_CMD} up -d 2>&1 | tee -a "$LOGFILE"
+
+    info "Waiting for TAK Server to initialise (this may take 1-3 minutes)..."
+    local timeout=180
+    local elapsed=0
+    while [[ $elapsed -lt $timeout ]]; do
+        if docker logs takserver 2>&1 | grep -q "Started TAK Server"; then
+            break
+        fi
+        sleep 5
+        elapsed=$((elapsed + 5))
+        echo -ne "\r  Waiting... ${elapsed}s / ${timeout}s"
+    done
+    echo ""
+
+    if [[ $elapsed -ge $timeout ]]; then
+        warn "TAK Server may still be starting. Check: docker logs takserver"
+    else
+        ok "TAK Server is running"
+    fi
+}
+
+#===============================================================================
+# CERTIFICATE GENERATION
+#===============================================================================
+generate_certificates() {
+    info "Generating Root CA: ${ROOT_CA_NAME}..."
+    docker exec takserver bash -c "cd /opt/tak/certs && ./makeRootCa.sh --ca-name '${ROOT_CA_NAME}'" 2>&1 | tee -a "$LOGFILE"
+    ok "Root CA created"
+
+    info "Generating Intermediate CA: ${INT_CA_NAME}..."
+    docker exec takserver bash -c "cd /opt/tak/certs && echo y | ./makeCert.sh ca '${INT_CA_NAME}'" 2>&1 | tee -a "$LOGFILE"
+    ok "Intermediate CA created"
+
+    info "Generating server certificate for: ${TAK_SERVER_NAME}..."
+    docker exec takserver bash -c "cd /opt/tak/certs && ./makeCert.sh server '${TAK_SERVER_NAME}'" 2>&1 | tee -a "$LOGFILE"
+    ok "Server certificate created"
+
+    info "Generating admin certificate..."
+    docker exec takserver bash -c "cd /opt/tak/certs && echo y | ./makeCert.sh client admin" 2>&1 | tee -a "$LOGFILE"
+    ok "Admin certificate created"
+
+    info "Granting admin privileges..."
+    docker exec takserver bash -c "java -jar /opt/tak/utils/UserManager.jar certmod -A /opt/tak/certs/files/admin.pem" 2>&1 | tee -a "$LOGFILE"
+    ok "Admin privileges granted"
+
+    # Restart to pick up new certs and config
+    info "Restarting TAK Server to apply certificates..."
+    cd "${TAK_RELEASE_DIR}"
+    ${COMPOSE_CMD} restart 2>&1 | tee -a "$LOGFILE"
+
+    info "Waiting for TAK Server to come back online..."
+    local timeout=180
+    local elapsed=0
+    while [[ $elapsed -lt $timeout ]]; do
+        if docker logs takserver 2>&1 | tail -20 | grep -q "Started TAK Server"; then
+            break
+        fi
+        sleep 5
+        elapsed=$((elapsed + 5))
+        echo -ne "\r  Waiting... ${elapsed}s / ${timeout}s"
+    done
+    echo ""
+    ok "TAK Server restarted with certificates"
+}
+
+#===============================================================================
+# POST-INSTALL: copy user management script
+#===============================================================================
+install_user_manager() {
+    info "Installing user management script..."
+    cp "${SCRIPT_DIR}/tak-user-manager.sh" "${TAK_RELEASE_DIR}/tak-user-manager.sh"
+    chmod +x "${TAK_RELEASE_DIR}/tak-user-manager.sh"
+
+    # Write a small config file the user manager reads
+    cat > "${TAK_RELEASE_DIR}/.tak-deploy.conf" <<EOF
+TAK_RELEASE_DIR=${TAK_RELEASE_DIR}
+TAK_SERVER_NAME=${TAK_SERVER_NAME}
+INT_CA_NAME=${INT_CA_NAME}
+CERT_PASS=${CERT_PASS}
+HOST_IP=${HOST_IP}
+CERT_ENROLLMENT=${CERT_ENROLLMENT}
+DB_PASSWORD=${DB_PASSWORD}
+COMPOSE_CMD=${COMPOSE_CMD}
+EOF
+    chmod 600 "${TAK_RELEASE_DIR}/.tak-deploy.conf"
+    ok "User manager installed at: ${TAK_RELEASE_DIR}/tak-user-manager.sh"
+}
+
+#===============================================================================
+# SUMMARY
+#===============================================================================
+print_summary() {
+    local certs_dir="${TAK_RELEASE_DIR}/tak/certs/files"
+
+    echo ""
+    echo -e "${BOLD}${GREEN}==========================================================${NC}"
+    echo -e "${BOLD}${GREEN}         TAK SERVER DEPLOYMENT COMPLETE${NC}"
+    echo -e "${BOLD}${GREEN}==========================================================${NC}"
+    echo ""
+    echo -e "  ${BOLD}Web UI:${NC}             https://${HOST_IP}:8443"
+    echo -e "  ${BOLD}Admin Certificate:${NC}  ${certs_dir}/admin.p12"
+    echo -e "  ${BOLD}Certificate Pass:${NC}   ${CERT_PASS}"
+    echo ""
+    echo -e "  ${BOLD}${RED}--- SAVE THESE PASSWORDS ---${NC}"
+    echo -e "  PostgreSQL Password:  ${DB_PASSWORD}"
+    echo -e "  Certificate Password: ${CERT_PASS}"
+    echo -e "  ${BOLD}${RED}--- THESE WILL NOT BE SHOWN AGAIN ---${NC}"
+    echo ""
+    echo -e "  ${BOLD}Architecture:${NC}  ${TAK_ARCH}"
+    echo -e "  ${BOLD}Root CA:${NC}       ${ROOT_CA_NAME}"
+    echo -e "  ${BOLD}Int CA:${NC}        ${INT_CA_NAME}"
+    echo -e "  ${BOLD}Server Name:${NC}   ${TAK_SERVER_NAME}"
+    echo ""
+    echo -e "  ${BOLD}Working Directory:${NC}  ${TAK_RELEASE_DIR}"
+    echo -e "  ${BOLD}Log File:${NC}          ${LOGFILE}"
+    echo ""
+    echo -e "  ${BOLD}User Management:${NC}"
+    echo -e "    Create a user and get their cert package:"
+    echo -e "    ${CYAN}sudo ${TAK_RELEASE_DIR}/tak-user-manager.sh create <username>${NC}"
+    echo ""
+    echo -e "    List users:"
+    echo -e "    ${CYAN}sudo ${TAK_RELEASE_DIR}/tak-user-manager.sh list${NC}"
+    echo ""
+    echo -e "  ${BOLD}Docker Commands:${NC}"
+    echo -e "    Stop:    cd ${TAK_RELEASE_DIR} && ${COMPOSE_CMD} down"
+    echo -e "    Start:   cd ${TAK_RELEASE_DIR} && ${COMPOSE_CMD} up -d"
+    echo -e "    Logs:    docker logs -f takserver"
+    echo ""
+    echo -e "${BOLD}${GREEN}==========================================================${NC}"
+}
+
+#===============================================================================
+# MAIN
+#===============================================================================
+main() {
+    banner
+
+    if [[ $# -lt 1 ]]; then
+        echo -e "${BOLD}Usage:${NC} sudo $0 <takserver-docker-X.X-RELEASE.zip>"
+        echo ""
+        echo "  Download the TAK Server Docker release from https://tak.gov"
+        echo "  Place the ZIP in this directory and run this script."
+        echo ""
+        echo -e "${BOLD}Example:${NC}"
+        echo "  sudo ./deploy-tak.sh takserver-docker-5.5-RELEASE-58.zip"
+        echo ""
+        echo -e "${BOLD}User Management (after deployment):${NC}"
+        echo "  sudo ./tak-user-manager.sh create <username>"
+        echo "  sudo ./tak-user-manager.sh list"
+        exit 1
+    fi
+
+    local zip_file="$1"
+    if [[ ! -f "$zip_file" ]]; then
+        # Try relative to script dir
+        if [[ -f "${SCRIPT_DIR}/${zip_file}" ]]; then
+            zip_file="${SCRIPT_DIR}/${zip_file}"
+        else
+            abort "File not found: ${zip_file}"
+        fi
+    fi
+
+    # Preflight
+    check_root
+    detect_arch
+    check_docker
+    check_dependencies
+    check_ports
+
+    # Interactive configuration
+    configure_server
+    confirm_config
+
+    # Deploy
+    extract_release "$zip_file"
+    setup_working_directory
+    build_and_start
+    generate_certificates
+    install_user_manager
+
+    # Done
+    print_summary
+}
+
+main "$@"

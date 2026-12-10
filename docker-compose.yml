@@ -1,0 +1,43 @@
+services:
+  tak-db:
+    build:
+      context: .
+      dockerfile: ./docker/${TAK_ARCH:-amd64}/Dockerfile.takserver-db
+    container_name: takserver-db
+    volumes:
+      - "db_data:/var/lib/postgresql/data:z"
+      - "./tak:/opt/tak:z"
+      - "./postgresql.conf:/opt/tak/postgresql.conf:ro"
+    networks:
+      tak:
+        aliases:
+          - tak-database
+    restart: unless-stopped
+
+  tak-server:
+    build:
+      context: .
+      dockerfile: ./docker/${TAK_ARCH:-amd64}/Dockerfile.takserver
+    container_name: takserver
+    env_file:
+      - .env
+    volumes:
+      - "./tak:/opt/tak:z"
+    ports:
+      - "8089:8089"
+      - "8443:8443"
+      - "8444:8444"
+      - "8446:8446"
+      - "9000:9000"
+      - "9001:9001"
+    networks:
+      tak:
+    depends_on:
+      - tak-db
+    restart: unless-stopped
+
+volumes:
+  db_data:
+
+networks:
+  tak:
