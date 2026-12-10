@@ -15,8 +15,18 @@ One-command TAK Server deployment that works on both **AMD64** (x86_64) and **AR
 - A Linux host: Debian, Ubuntu (including Raspberry Pi OS 64-bit), Rocky Linux, or RHEL
 - Docker Engine with the `compose` plugin installed
 - 4 GB RAM minimum (8 GB recommended, especially on ARM64)
+- 2 GB free disk space minimum (more for ARM64 builds)
 - An internet connection (for Docker image pulls during build)
-- `unzip`, `zip`, `openssl`, and `curl` (the script will attempt to install any that are missing)
+
+The script runs a full preflight check before doing anything and will auto-install missing tools. If you want to install them in advance:
+
+```bash
+# Debian / Ubuntu / Raspberry Pi OS
+sudo apt install unzip zip openssl curl sed grep iproute2 coreutils
+
+# Rocky Linux / RHEL
+sudo dnf install unzip zip openssl curl sed grep iproute coreutils
+```
 
 ## Download the TAK Server Docker Release
 
@@ -50,8 +60,11 @@ The deployment runs through these stages in order:
 1. **Preflight checks**
    - Verifies the script is running as root (`sudo`)
    - Detects CPU architecture (`amd64` or `arm64` via `uname -m`)
+   - Detects the system package manager (`apt`, `dnf`, or `yum`)
    - Confirms Docker Engine and Compose are installed and the Docker service is running
-   - Installs any missing utilities (`unzip`, `zip`, `openssl`, `curl`)
+   - Checks all required host tools (`unzip`, `zip`, `openssl`, `curl`, `sed`, `grep`, `ss`) and auto-installs any that are missing — prints a dependency status table showing what is present and what needs installing
+   - Checks available disk space (warns below 2 GB)
+   - Checks available RAM (warns below 3 GB, with an extra note for ARM64 builds)
    - Checks that the required TCP ports (5432, 8089, 8443, 8444, 8446, 9000, 9001) are not already in use
 
 2. **Interactive configuration**

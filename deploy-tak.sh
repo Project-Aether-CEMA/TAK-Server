@@ -32,6 +32,39 @@ abort() {
 #===============================================================================
 # PREREQUISITE CHECKS
 #===============================================================================
+
+# Detect package manager once — used by install_packages and check_dependencies
+detect_package_manager() {
+    if command -v apt-get &>/dev/null; then
+        PKG_MGR="apt"
+    elif command -v dnf &>/dev/null; then
+        PKG_MGR="dnf"
+    elif command -v yum &>/dev/null; then
+        PKG_MGR="yum"
+    else
+        PKG_MGR="none"
+    fi
+}
+
+install_packages() {
+    local pkgs=("$@")
+    case "$PKG_MGR" in
+        apt)
+            apt-get update -qq 2>&1 | tee -a "$LOGFILE"
+            apt-get install -y -qq "${pkgs[@]}" 2>&1 | tee -a "$LOGFILE"
+            ;;
+        dnf)
+            dnf install -y -q "${pkgs[@]}" 2>&1 | tee -a "$LOGFILE"
+            ;;
+        yum)
+            yum install -y -q "${pkgs[@]}" 2>&1 | tee -a "$LOGFILE"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 check_root() {
     if [[ $EUID -ne 0 ]]; then
         abort "This script must be run as root (use sudo)."
@@ -65,28 +98,124 @@ check_docker() {
         warn "Docker service is not running. Starting..."
         systemctl start docker
         sleep 2
+        if ! systemctl is-active --quiet docker 2>/dev/null; then
+            abort "Failed to start Docker service. Check: systemctl status docker"
+        fi
     fi
     ok "Docker is ready (compose: ${COMPOSE_CMD})"
 }
 
 check_dependencies() {
-    local missing=()
-    for cmd in unzip zip openssl curl; do
-        if ! command -v "$cmd" &>/dev/null; then
-            missing+=("$cmd")
+    info "Checking host dependencies..."
+
+    # Required commands and the packages that provide them
+    # Format: command:apt-package:dnf-package
+    local deps=(
+        "unzip:unzip:unzip"
+        "zip:zip:zip"
+        "openssl:openssl:openssl"
+        "curl:curl:curl"
+        "sed:sed:sed"
+        "grep:grep:grep"
+        "ss:iproute2:iproute"
+        "tee:coreutils:coreutils"
+    )
+
+    local missing_cmds=()
+    local missing_pkgs=()
+    local found_cmds=()
+
+    for entry in "${deps[@]}"; do
+        local cmd="${entry%%:*}"
+        local rest="${entry#*:}"
+        local apt_pkg="${rest%%:*}"
+        local dnf_pkg="${rest#*:}"
+
+        if command -v "$cmd" &>/dev/null; then
+            found_cmds+=("$cmd")
+        else
+            missing_cmds+=("$cmd")
+            case "$PKG_MGR" in
+                apt) missing_pkgs+=("$apt_pkg") ;;
+                dnf|yum) missing_pkgs+=("$dnf_pkg") ;;
+            esac
         fi
     done
-    if [[ ${#missing[@]} -gt 0 ]]; then
-        info "Installing missing dependencies: ${missing[*]}"
-        if command -v apt-get &>/dev/null; then
-            apt-get update -qq && apt-get install -y -qq "${missing[@]}" 2>&1 | tee -a "$LOGFILE"
-        elif command -v dnf &>/dev/null; then
-            dnf install -y -q "${missing[@]}" 2>&1 | tee -a "$LOGFILE"
-        else
-            abort "Cannot install dependencies. Please install manually: ${missing[*]}"
+
+    # Print dependency status table
+    echo ""
+    echo -e "${BOLD}  Dependency Status${NC}"
+    echo -e "  ─────────────────────────────────"
+    for cmd in "${found_cmds[@]}"; do
+        echo -e "  ${GREEN}✓${NC} $cmd"
+    done
+    for cmd in "${missing_cmds[@]}"; do
+        echo -e "  ${RED}✗${NC} $cmd ${YELLOW}(will install)${NC}"
+    done
+    echo ""
+
+    # Install missing packages
+    if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
+        # De-duplicate package list
+        local unique_pkgs=($(printf '%s\n' "${missing_pkgs[@]}" | sort -u))
+        info "Installing missing packages: ${unique_pkgs[*]}"
+        if [[ "$PKG_MGR" == "none" ]]; then
+            abort "No supported package manager found. Please install manually: ${missing_cmds[*]}"
         fi
+        if ! install_packages "${unique_pkgs[@]}"; then
+            abort "Failed to install packages. Please install manually: ${unique_pkgs[*]}"
+        fi
+        # Verify they installed
+        for cmd in "${missing_cmds[@]}"; do
+            if ! command -v "$cmd" &>/dev/null; then
+                abort "'$cmd' still not found after install. Please install it manually."
+            fi
+        done
     fi
     ok "All dependencies present"
+}
+
+check_disk_space() {
+    local deploy_dir="${SCRIPT_DIR}"
+    local required_mb=2048
+    local available_mb
+
+    available_mb=$(df -BM --output=avail "$deploy_dir" 2>/dev/null | tail -1 | tr -d ' M')
+    if [[ -z "$available_mb" ]]; then
+        # Fallback for systems where df flags differ
+        available_mb=$(df -m "$deploy_dir" 2>/dev/null | awk 'NR==2{print $4}')
+    fi
+
+    if [[ -n "$available_mb" ]] && [[ "$available_mb" -lt "$required_mb" ]]; then
+        warn "Low disk space: ${available_mb} MB available, ${required_mb} MB recommended"
+        warn "The Docker image build may fail. Free up space or use a larger disk."
+        read -rp "Continue anyway? (y/n): " confirm
+        if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+            abort "Not enough disk space."
+        fi
+    else
+        ok "Disk space: ${available_mb:-unknown} MB available"
+    fi
+}
+
+check_memory() {
+    local required_mb=3072
+    local available_mb
+
+    available_mb=$(free -m 2>/dev/null | awk '/^Mem:/{print $7}')
+    local total_mb
+    total_mb=$(free -m 2>/dev/null | awk '/^Mem:/{print $2}')
+
+    if [[ -n "$total_mb" ]]; then
+        if [[ "$total_mb" -lt "$required_mb" ]]; then
+            warn "Low memory: ${total_mb} MB total RAM (${required_mb} MB recommended)"
+            if [[ "${TAK_ARCH}" == "arm64" ]]; then
+                warn "ARM64 builds are memory-intensive. Consider adding swap if the build fails."
+            fi
+        else
+            ok "Memory: ${total_mb} MB total, ${available_mb:-?} MB available"
+        fi
+    fi
 }
 
 check_ports() {
@@ -105,6 +234,22 @@ check_ports() {
             abort "Ports in use. Free them and try again."
         fi
     fi
+}
+
+preflight() {
+    echo -e "${BOLD}${CYAN}── Preflight Checks ──────────────────────────────────────${NC}"
+    echo ""
+    check_root
+    detect_arch
+    detect_package_manager
+    check_docker
+    check_dependencies
+    check_disk_space
+    check_memory
+    check_ports
+    echo ""
+    echo -e "${BOLD}${GREEN}── All preflight checks passed ───────────────────────────${NC}"
+    echo ""
 }
 
 #===============================================================================
@@ -629,11 +774,7 @@ main() {
     fi
 
     # Preflight
-    check_root
-    detect_arch
-    check_docker
-    check_dependencies
-    check_ports
+    preflight
 
     # Interactive configuration
     configure_server
