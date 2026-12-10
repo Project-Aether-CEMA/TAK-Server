@@ -216,6 +216,7 @@ If exposing these ports to the internet, use a VPN or ensure your firewall rules
 | `Docker Compose is not available` | Install the compose plugin: `sudo apt install docker-compose-plugin` |
 | Port already in use | Stop the conflicting service, or run `docker compose down` if a previous deployment is still running |
 | Build fails on ARM64 | Ensure you have at least 4 GB free RAM and 2 GB free disk space |
+| `Could not depsolve transaction` / openssl-libs filtered | Known UBI 10 issue — the script auto-patches Dockerfiles with `--nobest` to work around it. Update to the latest `deploy-tak.sh` |
 | TAK Server not starting after build | Check logs: `docker logs takserver`. The most common cause is a misconfigured `CoreConfig.xml` — re-run the script |
 | Certificates not working | Verify `cert-metadata.sh` values are correct. Country must be a valid 2-letter code |
 | Cannot reach web UI | Check that port 8443 is open in your firewall and that you have imported `admin.p12` into your browser |

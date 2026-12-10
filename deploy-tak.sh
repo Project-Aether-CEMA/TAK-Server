@@ -364,11 +364,43 @@ COMPOSEOF
     ok "docker-compose.yml generated"
 }
 
+patch_dockerfiles() {
+    info "Patching Dockerfiles for compatibility..."
+    local patched=0
+
+    for df in "${TAK_RELEASE_DIR}/${DOCKERFILE_SERVER}" "${TAK_RELEASE_DIR}/${DOCKERFILE_DB}"; do
+        [[ -f "$df" ]] || continue
+
+        # Fix UBI 10 microdnf dependency resolution failures: the base image's
+        # exclude filters block openssl-libs upgrades, which breaks curl updates.
+        # Adding --nobest lets microdnf skip unresolvable upgrades instead of failing.
+        if grep -q 'microdnf update -y' "$df" && ! grep -q 'microdnf update -y --nobest' "$df"; then
+            sed -i 's/microdnf update -y/microdnf update -y --nobest/g' "$df"
+            ok "Patched $(basename "$df"): added --nobest to microdnf update"
+            patched=$((patched + 1))
+        fi
+
+        # Same fix for dnf-based Dockerfiles (hardened DB image uses dnf)
+        if grep -q 'dnf update -y' "$df" && ! grep -q 'dnf update -y --nobest' "$df"; then
+            sed -i 's/dnf update -y/dnf update -y --nobest/g' "$df"
+            ok "Patched $(basename "$df"): added --nobest to dnf update"
+            patched=$((patched + 1))
+        fi
+    done
+
+    if [[ $patched -eq 0 ]]; then
+        ok "Dockerfiles need no patching"
+    fi
+}
+
 setup_working_directory() {
     info "Setting up working directory..."
 
     # Generate docker-compose.yml with the detected Dockerfile paths
     generate_compose_file
+
+    # Patch Dockerfiles for known compatibility issues
+    patch_dockerfiles
     cp "${SCRIPT_DIR}/postgresql.conf" "${TAK_RELEASE_DIR}/postgresql.conf"
 
     # Create .env file with architecture and DB password
