@@ -469,7 +469,7 @@ services:
       dockerfile: ${DOCKERFILE_DB}
     container_name: takserver-db
     volumes:
-      - "db_data:/var/lib/postgresql/data:z"
+      - "db_data:/var/lib/postgresql/data"
       - "./tak:/opt/tak:z"
       - "./postgresql.conf:/opt/tak/postgresql.conf:ro"
     networks:
@@ -540,6 +540,14 @@ patch_dockerfiles() {
 
 setup_working_directory() {
     info "Setting up working directory..."
+
+    # Fix script permissions — ZIP extraction often strips execute bits
+    info "Setting execute permissions on TAK scripts..."
+    find "${TAK_RELEASE_DIR}/tak" -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
+    if [[ -d "${TAK_RELEASE_DIR}/tak/db-utils" ]]; then
+        chmod +x "${TAK_RELEASE_DIR}/tak/db-utils/"*.sh 2>/dev/null || true
+    fi
+    ok "Script permissions set"
 
     # Generate docker-compose.yml with the detected Dockerfile paths
     generate_compose_file
