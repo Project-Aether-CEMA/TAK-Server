@@ -146,6 +146,7 @@ Each `create` command produces a `.dp.zip` file in the `user-packages/` director
 ```
 TAK-Server/
 ├── deploy-tak.sh              # Main deployment script
+├── cleanup.sh                 # Remove containers, volumes, and extracted dirs
 ├── tak-user-manager.sh        # User/certificate management
 ├── docker-compose.yml         # Reference compose (script generates one per layout)
 ├── postgresql.conf            # PostgreSQL config (wal_level=logical)
@@ -166,6 +167,28 @@ TAK Server Docker releases have shipped with different Dockerfile directory stru
 | **Flat** | Older/custom builds | `docker/Dockerfile.takserver`, `docker/Dockerfile.takserver-db` |
 
 You do not need to know which layout your release uses — the script figures it out and generates the correct `docker-compose.yml` automatically.
+
+## Cleanup
+
+If a deployment fails or you want to start fresh, use the cleanup script:
+
+```bash
+# Standard cleanup — stops containers, removes volumes, deletes extracted directories
+# Keeps Docker images cached so rebuilds are faster
+sudo ./cleanup.sh
+
+# Full cleanup — also removes Docker images and build cache
+sudo ./cleanup.sh --all
+```
+
+The cleanup script will:
+1. Stop and remove TAK Server containers (`takserver`, `takserver-db`)
+2. Remove associated Docker networks and volumes
+3. Delete all extracted release directories (`takserver-docker-*`)
+4. Remove generated config files
+5. With `--all`: remove TAK Docker images and prune the build cache
+
+It will ask for confirmation before deleting anything, and separately prompts before removing `user-packages/` (which contains user certificate ZIPs you may want to keep).
 
 ## Docker Commands
 
