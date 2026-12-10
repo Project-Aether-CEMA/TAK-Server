@@ -267,19 +267,108 @@ extract_release() {
         abort "Could not locate extracted TAK Server release directory."
     fi
 
-    # Verify architecture-specific Dockerfiles exist
-    if [[ ! -f "${TAK_RELEASE_DIR}/docker/${TAK_ARCH}/Dockerfile.takserver" ]]; then
-        abort "Dockerfile not found for ${TAK_ARCH} at: ${TAK_RELEASE_DIR}/docker/${TAK_ARCH}/"
-    fi
+    # Detect Dockerfile layout
+    # Layout A (standard): docker/<arch>/Dockerfile.takserver + Dockerfile.takserver-db
+    # Layout B (hardened): docker/Dockerfile.hardened-takserver + Dockerfile.hardened-takserver-db
+    # Layout C (flat):     docker/Dockerfile.takserver + Dockerfile.takserver-db (no arch subdir)
+    detect_dockerfile_layout
 
     ok "Release extracted to: ${TAK_RELEASE_DIR}"
+    ok "Dockerfile layout: ${DOCKER_LAYOUT} (server: ${DOCKERFILE_SERVER}, db: ${DOCKERFILE_DB})"
+}
+
+detect_dockerfile_layout() {
+    local docker_dir="${TAK_RELEASE_DIR}/docker"
+
+    if [[ -f "${docker_dir}/${TAK_ARCH}/Dockerfile.takserver" ]]; then
+        # Layout A: architecture subdirectories (e.g. 5.2-5.5 standard releases)
+        DOCKER_LAYOUT="arch-split"
+        DOCKERFILE_SERVER="./docker/${TAK_ARCH}/Dockerfile.takserver"
+        DOCKERFILE_DB="./docker/${TAK_ARCH}/Dockerfile.takserver-db"
+
+    elif [[ -f "${docker_dir}/Dockerfile.hardened-takserver" ]]; then
+        # Layout B: hardened release (e.g. 5.8+), single Dockerfile, no arch split
+        DOCKER_LAYOUT="hardened"
+        DOCKERFILE_SERVER="./docker/Dockerfile.hardened-takserver"
+        DOCKERFILE_DB="./docker/Dockerfile.hardened-takserver-db"
+
+    elif [[ -f "${docker_dir}/Dockerfile.takserver" ]]; then
+        # Layout C: flat directory, no arch split
+        DOCKER_LAYOUT="flat"
+        DOCKERFILE_SERVER="./docker/Dockerfile.takserver"
+        DOCKERFILE_DB="./docker/Dockerfile.takserver-db"
+
+    else
+        err "Could not find Dockerfiles in: ${docker_dir}/"
+        info "Contents of docker/ directory:"
+        ls -la "${docker_dir}/" 2>&1 | tee -a "$LOGFILE"
+        abort "No recognised Dockerfile layout. Check the TAK Server release ZIP."
+    fi
+
+    # Verify both files exist
+    if [[ ! -f "${TAK_RELEASE_DIR}/${DOCKERFILE_SERVER}" ]]; then
+        abort "Server Dockerfile not found: ${TAK_RELEASE_DIR}/${DOCKERFILE_SERVER}"
+    fi
+    if [[ ! -f "${TAK_RELEASE_DIR}/${DOCKERFILE_DB}" ]]; then
+        abort "Database Dockerfile not found: ${TAK_RELEASE_DIR}/${DOCKERFILE_DB}"
+    fi
+}
+
+generate_compose_file() {
+    info "Generating docker-compose.yml (layout: ${DOCKER_LAYOUT})..."
+    cat > "${TAK_RELEASE_DIR}/docker-compose.yml" <<COMPOSEOF
+services:
+  tak-db:
+    build:
+      context: .
+      dockerfile: ${DOCKERFILE_DB}
+    container_name: takserver-db
+    volumes:
+      - "db_data:/var/lib/postgresql/data:z"
+      - "./tak:/opt/tak:z"
+      - "./postgresql.conf:/opt/tak/postgresql.conf:ro"
+    networks:
+      tak:
+        aliases:
+          - tak-database
+    restart: unless-stopped
+
+  tak-server:
+    build:
+      context: .
+      dockerfile: ${DOCKERFILE_SERVER}
+    container_name: takserver
+    env_file:
+      - .env
+    volumes:
+      - "./tak:/opt/tak:z"
+    ports:
+      - "8089:8089"
+      - "8443:8443"
+      - "8444:8444"
+      - "8446:8446"
+      - "9000:9000"
+      - "9001:9001"
+    networks:
+      tak:
+    depends_on:
+      - tak-db
+    restart: unless-stopped
+
+volumes:
+  db_data:
+
+networks:
+  tak:
+COMPOSEOF
+    ok "docker-compose.yml generated"
 }
 
 setup_working_directory() {
     info "Setting up working directory..."
 
-    # Copy docker-compose and configs into the release directory
-    cp "${SCRIPT_DIR}/docker-compose.yml" "${TAK_RELEASE_DIR}/docker-compose.yml"
+    # Generate docker-compose.yml with the detected Dockerfile paths
+    generate_compose_file
     cp "${SCRIPT_DIR}/postgresql.conf" "${TAK_RELEASE_DIR}/postgresql.conf"
 
     # Create .env file with architecture and DB password
@@ -336,10 +425,9 @@ EOF
 # DOCKER BUILD AND LAUNCH
 #===============================================================================
 build_and_start() {
-    info "Building Docker containers for ${TAK_ARCH}..."
+    info "Building Docker containers for ${TAK_ARCH} (${DOCKER_LAYOUT} layout)..."
     cd "${TAK_RELEASE_DIR}"
 
-    export TAK_ARCH
     ${COMPOSE_CMD} build 2>&1 | tee -a "$LOGFILE"
     ok "Containers built"
 
@@ -428,6 +516,7 @@ HOST_IP=${HOST_IP}
 CERT_ENROLLMENT=${CERT_ENROLLMENT}
 DB_PASSWORD=${DB_PASSWORD}
 COMPOSE_CMD=${COMPOSE_CMD}
+DOCKER_LAYOUT=${DOCKER_LAYOUT}
 EOF
     chmod 600 "${TAK_RELEASE_DIR}/.tak-deploy.conf"
     ok "User manager installed at: ${TAK_RELEASE_DIR}/tak-user-manager.sh"

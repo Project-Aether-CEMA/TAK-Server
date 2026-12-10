@@ -27,7 +27,7 @@ Before running the deployment script you need the official TAK Server Docker rel
 3. Download the latest **TAKSERVER-DOCKER** release ZIP, for example `takserver-docker-5.5-RELEASE-58.zip`. The exact version number will change as new releases are published — always use the latest available.
 4. Place the downloaded ZIP file in the root of this repository directory.
 
-> **Note:** TAK Server releases are architecture-independent at the ZIP level. The ZIP contains Dockerfiles for both `amd64` and `arm64` — the deployment script selects the correct one automatically.
+> **Note:** Both **standard** and **hardened** TAK Server Docker releases are supported. The deployment script automatically detects the Dockerfile layout inside the ZIP and selects the correct files for your architecture — no manual configuration needed.
 
 ## Installation
 
@@ -67,10 +67,12 @@ The deployment runs through these stages in order:
 
 3. **Extraction and build**
    - Extracts the TAK Server Docker release ZIP
-   - Copies `docker-compose.yml`, `postgresql.conf`, and the populated `CoreConfig.xml` into the release directory
+   - Detects the Dockerfile layout automatically (architecture-split, hardened, or flat — see [Supported Release Layouts](#supported-release-layouts))
+   - Generates a `docker-compose.yml` matched to the detected layout
+   - Copies `postgresql.conf` and the populated `CoreConfig.xml` into the release directory
    - Writes a `.env` file with the detected architecture and generated database password
    - Updates `cert-metadata.sh` with the values entered during the wizard
-   - Builds the Docker images using the architecture-appropriate Dockerfile
+   - Builds the Docker images using the correct Dockerfile for your release and architecture
    - Starts the containers (`tak-db` for PostgreSQL, `tak-server` for the TAK application)
 
 4. **Certificate generation**
@@ -132,13 +134,25 @@ Each `create` command produces a `.dp.zip` file in the `user-packages/` director
 TAK-Server/
 ├── deploy-tak.sh              # Main deployment script
 ├── tak-user-manager.sh        # User/certificate management
-├── docker-compose.yml         # Unified compose (arch via env var)
+├── docker-compose.yml         # Reference compose (script generates one per layout)
 ├── postgresql.conf            # PostgreSQL config (wal_level=logical)
 ├── CoreConfig.xml.template    # Server config template
 └── README.md
 ```
 
 After deployment, the extracted release directory (e.g. `takserver-docker-5.5-RELEASE-58/`) will contain the running configuration, certificates, logs, and user packages.
+
+## Supported Release Layouts
+
+TAK Server Docker releases have shipped with different Dockerfile directory structures across versions. The deployment script detects and handles all three:
+
+| Layout | Example release | Dockerfile paths |
+|--------|----------------|------------------|
+| **Architecture-split** | `takserver-docker-5.5-RELEASE-58` | `docker/amd64/Dockerfile.takserver`, `docker/arm64/Dockerfile.takserver` |
+| **Hardened** | `takserver-docker-hardened-5.8-RELEASE-92` | `docker/Dockerfile.hardened-takserver`, `docker/Dockerfile.hardened-takserver-db` |
+| **Flat** | Older/custom builds | `docker/Dockerfile.takserver`, `docker/Dockerfile.takserver-db` |
+
+You do not need to know which layout your release uses — the script figures it out and generates the correct `docker-compose.yml` automatically.
 
 ## Docker Commands
 
@@ -205,6 +219,7 @@ If exposing these ports to the internet, use a VPN or ensure your firewall rules
 | TAK Server not starting after build | Check logs: `docker logs takserver`. The most common cause is a misconfigured `CoreConfig.xml` — re-run the script |
 | Certificates not working | Verify `cert-metadata.sh` values are correct. Country must be a valid 2-letter code |
 | Cannot reach web UI | Check that port 8443 is open in your firewall and that you have imported `admin.p12` into your browser |
+| `Dockerfile not found` during build | Your release uses a different Dockerfile layout than expected. Update to the latest `deploy-tak.sh` which auto-detects all layouts |
 
 ## Credits
 
