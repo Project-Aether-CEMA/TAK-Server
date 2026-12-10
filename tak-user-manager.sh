@@ -80,11 +80,11 @@ create_user() {
     # Register user with TAK Server
     if [[ "$is_admin" == "true" ]]; then
         info "Registering ${username} as admin..."
-        docker exec takserver bash -c "java -jar /opt/tak/utils/UserManager.jar certmod -A /opt/tak/certs/files/${username}.pem" 2>&1
+        docker exec takserver bash -c "cd /opt/tak && java -jar utils/UserManager.jar certmod -A /opt/tak/certs/files/${username}.pem" 2>&1
         ok "${username} registered as admin"
     else
         info "Registering ${username} as standard user..."
-        docker exec takserver bash -c "java -jar /opt/tak/utils/UserManager.jar certmod /opt/tak/certs/files/${username}.pem" 2>&1
+        docker exec takserver bash -c "cd /opt/tak && java -jar utils/UserManager.jar certmod /opt/tak/certs/files/${username}.pem" 2>&1
         ok "${username} registered"
     fi
 
@@ -214,7 +214,7 @@ delete_user() {
     fi
 
     info "Revoking certificate for: ${username}..."
-    docker exec takserver bash -c "java -jar /opt/tak/utils/UserManager.jar certmod -r /opt/tak/certs/files/${username}.pem" 2>&1 || true
+    docker exec takserver bash -c "cd /opt/tak && java -jar utils/UserManager.jar certmod -r /opt/tak/certs/files/${username}.pem" 2>&1 || true
     ok "User '${username}' certificate revoked"
 }
 

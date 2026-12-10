@@ -660,7 +660,7 @@ generate_certificates() {
     ok "Admin certificate created"
 
     info "Granting admin privileges..."
-    docker exec takserver bash -c "java -jar /opt/tak/utils/UserManager.jar certmod -A /opt/tak/certs/files/admin.pem" 2>&1 | tee -a "$LOGFILE"
+    docker exec takserver bash -c "cd /opt/tak && java -jar utils/UserManager.jar certmod -A /opt/tak/certs/files/admin.pem" 2>&1 | tee -a "$LOGFILE"
     ok "Admin privileges granted"
 
     # Restart to pick up new certs and config
