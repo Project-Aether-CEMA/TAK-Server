@@ -793,17 +793,14 @@ install_user_manager() {
     chmod +x "${TAK_RELEASE_DIR}/tak-user-manager.sh"
 
     # Write a small config file the user manager reads
-    cat > "${TAK_RELEASE_DIR}/.tak-deploy.conf" <<EOF
-TAK_RELEASE_DIR=${TAK_RELEASE_DIR}
-TAK_SERVER_NAME=${TAK_SERVER_NAME}
-INT_CA_NAME=${INT_CA_NAME}
-CERT_PASS=${CERT_PASS}
-HOST_IP=${HOST_IP}
-CERT_ENROLLMENT=${CERT_ENROLLMENT}
-DB_PASSWORD=${DB_PASSWORD}
-COMPOSE_CMD=${COMPOSE_CMD}
-DOCKER_LAYOUT=${DOCKER_LAYOUT}
-EOF
+    # Values are shell-quoted (%q) so the file can be safely sourced even when
+    # a value contains spaces or special characters (e.g. "docker compose").
+    {
+        for var in TAK_RELEASE_DIR TAK_SERVER_NAME INT_CA_NAME CERT_PASS HOST_IP \
+                   CERT_ENROLLMENT DB_PASSWORD COMPOSE_CMD DOCKER_LAYOUT; do
+            printf '%s=%q\n' "$var" "${!var}"
+        done
+    } > "${TAK_RELEASE_DIR}/.tak-deploy.conf"
     chmod 600 "${TAK_RELEASE_DIR}/.tak-deploy.conf"
 
     # Also write config to the top-level script directory so the original

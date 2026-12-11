@@ -150,28 +150,21 @@ package_user() {
     uuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16 | sed 's/\(........\)\(....\)\(....\)\(....\)\(............\)/\1-\2-\3-\4-\5/')
 
     cat > "${tmp_dir}/config.pref" <<PREFEOF
-<?xml version='1.0' encoding='ASCII' standalone='yes'?>
+<?xml version='1.0' standalone='yes'?>
 <preferences>
-<preference version="1" name="cot_streams">
+  <preference version="1" name="cot_streams">
     <entry key="count" class="class java.lang.Integer">1</entry>
     <entry key="description0" class="class java.lang.String">${TAK_SERVER_NAME}</entry>
     <entry key="enabled0" class="class java.lang.Boolean">true</entry>
     <entry key="connectString0" class="class java.lang.String">${HOST_IP}:8089:ssl</entry>
-    <entry key="caLocation0" class="class java.lang.String">cert/${truststore:-truststore.p12}</entry>
-    <entry key="caPassword0" class="class java.lang.String">${CERT_PASS}</entry>
-    <entry key="certificateLocation0" class="class java.lang.String">cert/${username}.p12</entry>
-    <entry key="clientPassword0" class="class java.lang.String">${CERT_PASS}</entry>
-    <entry key="enrollForCertificateWithTrust0" class="class java.lang.Boolean">true</entry>
-    <entry key="useAuth0" class="class java.lang.Boolean">true</entry>
-    <entry key="cacheCreds0" class="class java.lang.String">Cache credentials</entry>
-</preference>
-<preference version="1" name="com.atakmap.app_preferences">
+  </preference>
+  <preference version="1" name="com.atakmap.app_preferences">
     <entry key="displayServerConnectionWidget" class="class java.lang.Boolean">true</entry>
-    <entry key="apiSecureServerPort" class="class java.lang.String">8443</entry>
-    <entry key="apiCertEnrollmentPort" class="class java.lang.String">8446</entry>
-    <entry key="locationTeam" class="class java.lang.String">Blue</entry>
-    <entry key="atakRoleType" class="class java.lang.String">Team Member</entry>
-</preference>
+    <entry key="caLocation" class="class java.lang.String">cert/${truststore:-truststore.p12}</entry>
+    <entry key="caPassword" class="class java.lang.String">${CERT_PASS}</entry>
+    <entry key="certificateLocation" class="class java.lang.String">cert/${username}.p12</entry>
+    <entry key="clientPassword" class="class java.lang.String">${CERT_PASS}</entry>
+  </preference>
 </preferences>
 PREFEOF
 
