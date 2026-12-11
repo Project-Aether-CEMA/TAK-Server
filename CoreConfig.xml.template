@@ -7,7 +7,7 @@
         <connector port="8446" clientAuth="false" _name="cert_https"/>
         <announce/>
     </network>
-    <auth x509groups="true" x509addAnonymous="false" x509useGroupCache="true">
+    <auth x509groups="true" x509addAnonymous="false" x509useGroupCache="true" x509checkRevocation="true">
         <File location="UserAuthenticationFile.xml"/>
     </auth>
     <submission ignoreStaleMessages="false" validateXml="false"/>
@@ -51,10 +51,12 @@
                 <nameEntry name="OU" value="__CERT_OU__"/>
             </nameEntries>
         </certificateConfig>
-        <TAKServerCAConfig keystore="JKS" keystoreFile="certs/files/__HOSTNAME__.jks" keystorePass="__CERT_PASS__" validityDays="30" signatureAlg="SHA256WithRSA"/>
+        <TAKServerCAConfig keystore="JKS" keystoreFile="certs/files/__INT_CA_NAME__-signing.jks" keystorePass="__CERT_PASS__" validityDays="30" signatureAlg="SHA256WithRSA" CAkey="/opt/tak/certs/files/__INT_CA_NAME__" CAcertificate="/opt/tak/certs/files/__INT_CA_NAME__"/>
     </certificateSigning>
     <security>
-        <tls keystore="JKS" keystoreFile="certs/files/__HOSTNAME__.jks" keystorePass="__CERT_PASS__" truststore="JKS" truststoreFile="certs/files/__TRUSTSTORE__.jks" truststorePass="__CERT_PASS__" context="TLSv1.2" keymanager="SunX509"/>
+        <tls keystore="JKS" keystoreFile="certs/files/__HOSTNAME__.jks" keystorePass="__CERT_PASS__" truststore="JKS" truststoreFile="certs/files/__TRUSTSTORE__.jks" truststorePass="__CERT_PASS__" context="TLSv1.2" keymanager="SunX509">
+            <crl _name="TAKServer CA" crlFile="certs/files/__INT_CA_NAME__.crl"/>
+        </tls>
     </security>
     <federation missionFederationDisruptionToleranceRecencySeconds="43200">
         <federation-server webBaseUrl="https://__HOST_IP__:8443/Marti">

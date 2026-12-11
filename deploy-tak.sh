@@ -588,6 +588,7 @@ EOF
             -e "s|__HOSTNAME__|${TAK_SERVER_NAME}|g" \
             -e "s|__CERT_PASS__|${CERT_PASS}|g" \
             -e "s|__TRUSTSTORE__|truststore-${INT_CA_NAME}|g" \
+            -e "s|__INT_CA_NAME__|${INT_CA_NAME}|g" \
             "$template" > "$core_config"
     elif [[ -f "$example" ]]; then
         # Fallback: patch the release's own CoreConfig.example.xml
@@ -616,9 +617,23 @@ EOF
         sed -i "/<nameEntry name=\"O\"/ s|value=\"[^\"]*\"|value=\"${CERT_ORG}\"|" "$core_config"
         sed -i "/<nameEntry name=\"OU\"/ s|value=\"[^\"]*\"|value=\"${CERT_OU}\"|" "$core_config"
 
-        # TAKServerCAConfig keystore
-        sed -i "/TAKServerCAConfig/ s|keystoreFile=\"[^\"]*\"|keystoreFile=\"certs/files/${TAK_SERVER_NAME}.jks\"|" "$core_config"
+        # TAKServerCAConfig: signing keystore + CA paths for CRL
+        sed -i "/TAKServerCAConfig/ s|keystoreFile=\"[^\"]*\"|keystoreFile=\"certs/files/${INT_CA_NAME}-signing.jks\"|" "$core_config"
         sed -i "/TAKServerCAConfig/ s|keystorePass=\"[^\"]*\"|keystorePass=\"${CERT_PASS}\"|" "$core_config"
+        if ! grep -q 'CAkey=' "$core_config"; then
+            sed -i "/TAKServerCAConfig/ s|/>| CAkey=\"/opt/tak/certs/files/${INT_CA_NAME}\" CAcertificate=\"/opt/tak/certs/files/${INT_CA_NAME}\"/>|" "$core_config"
+        fi
+
+        # Enable certificate revocation checking
+        if ! grep -q 'x509checkRevocation' "$core_config"; then
+            sed -i 's|<auth |<auth x509checkRevocation="true" |' "$core_config"
+        fi
+
+        # Add CRL to security TLS block
+        if ! grep -q '<crl ' "$core_config"; then
+            sed -i "/<security>/,/<\/security>/ s|keymanager=\"SunX509\"/>|keymanager=\"SunX509\"><crl _name=\"TAKServer CA\" crlFile=\"certs/files/${INT_CA_NAME}.crl\"/></tls>|" "$core_config"
+            sed -i "/<security>/,/<\/security>/ s|</tls></tls>|</tls>|" "$core_config"
+        fi
     else
         abort "No CoreConfig template or example config found. Cannot configure the server."
     fi
@@ -790,6 +805,14 @@ COMPOSE_CMD=${COMPOSE_CMD}
 DOCKER_LAYOUT=${DOCKER_LAYOUT}
 EOF
     chmod 600 "${TAK_RELEASE_DIR}/.tak-deploy.conf"
+
+    # Also write config to the top-level script directory so the original
+    # tak-user-manager.sh works without needing to cd into the release dir
+    if [[ "${SCRIPT_DIR}" != "${TAK_RELEASE_DIR}" ]]; then
+        cp "${TAK_RELEASE_DIR}/.tak-deploy.conf" "${SCRIPT_DIR}/.tak-deploy.conf"
+        chmod 600 "${SCRIPT_DIR}/.tak-deploy.conf"
+    fi
+
     ok "User manager installed at: ${TAK_RELEASE_DIR}/tak-user-manager.sh"
 }
 

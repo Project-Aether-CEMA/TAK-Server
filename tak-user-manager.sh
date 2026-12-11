@@ -30,7 +30,19 @@ abort() { err "$1"; exit 1; }
 
 load_config() {
     if [[ ! -f "$CONF_FILE" ]]; then
-        abort "Config not found: ${CONF_FILE}\nRun deploy-tak.sh first."
+        # Config not in script's directory — search release subdirectories
+        local found=""
+        for candidate in "${SCRIPT_DIR}"/takserver-docker-*/.tak-deploy.conf; do
+            if [[ -f "$candidate" ]]; then
+                found="$candidate"
+                break
+            fi
+        done
+        if [[ -z "$found" ]]; then
+            abort "Config not found: ${CONF_FILE}\nRun deploy-tak.sh first, or run this script from the release directory."
+        fi
+        CONF_FILE="$found"
+        info "Using config: ${CONF_FILE}"
     fi
     # shellcheck source=/dev/null
     source "$CONF_FILE"
