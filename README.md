@@ -47,6 +47,9 @@ Clone this repository and place the TAK Server Docker ZIP inside it:
 git clone https://github.com/Project-Aether-CEMA/TAK-Server.git
 cd TAK-Server
 
+# Make docker files executable 
+sudo chmod +x <takserver-docker-X.X-RELEASE-XX.zip> deploy-tak.sh cleanup.sh
+
 # Copy your downloaded release ZIP into this directory, then run:
 sudo ./deploy-tak.sh <takserver-docker-X.X-RELEASE-XX.zip>
 ```

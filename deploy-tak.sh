@@ -562,31 +562,76 @@ TAK_ARCH=${TAK_ARCH}
 POSTGRES_PASSWORD=${DB_PASSWORD}
 EOF
 
-    # Configure CoreConfig.xml from template
+    # Configure CoreConfig.xml
+    local core_config="${TAK_RELEASE_DIR}/tak/CoreConfig.xml"
+    local template="${SCRIPT_DIR}/CoreConfig.xml.template"
+    local example="${TAK_RELEASE_DIR}/tak/CoreConfig.example.xml"
+
     local server_id
     server_id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16)
 
     local tak_version=""
-    if [[ -f "${TAK_RELEASE_DIR}/tak/CoreConfig.example.xml" ]]; then
-        tak_version=$(grep -oP 'version="[^"]*"' "${TAK_RELEASE_DIR}/tak/CoreConfig.example.xml" | head -1 | sed 's/version="//;s/"//')
+    if [[ -f "$example" ]]; then
+        tak_version=$(grep -oP 'version="[^"]*"' "$example" | head -1 | sed 's/version="//;s/"//')
     fi
     tak_version="${tak_version:-5.5-RELEASE}"
 
-    # Build CoreConfig from template
-    sed -e "s|__SERVER_ID__|${server_id}|g" \
-        -e "s|__TAK_VERSION__|${tak_version}|g" \
-        -e "s|__DB_PASSWORD__|${DB_PASSWORD}|g" \
-        -e "s|__HOST_IP__|${HOST_IP}|g" \
-        -e "s|__CERT_ORG__|${CERT_ORG}|g" \
-        -e "s|__CERT_OU__|${CERT_OU}|g" \
-        -e "s|__HOSTNAME__|${TAK_SERVER_NAME}|g" \
-        -e "s|__CERT_PASS__|${CERT_PASS}|g" \
-        -e "s|__TRUSTSTORE__|truststore-${INT_CA_NAME}|g" \
-        "${SCRIPT_DIR}/CoreConfig.xml.template" > "${TAK_RELEASE_DIR}/tak/CoreConfig.xml"
+    if [[ -f "$template" ]]; then
+        # Preferred: build from our template (already has correct placeholders)
+        info "Building CoreConfig.xml from template..."
+        sed -e "s|__SERVER_ID__|${server_id}|g" \
+            -e "s|__TAK_VERSION__|${tak_version}|g" \
+            -e "s|__DB_PASSWORD__|${DB_PASSWORD}|g" \
+            -e "s|__HOST_IP__|${HOST_IP}|g" \
+            -e "s|__CERT_ORG__|${CERT_ORG}|g" \
+            -e "s|__CERT_OU__|${CERT_OU}|g" \
+            -e "s|__HOSTNAME__|${TAK_SERVER_NAME}|g" \
+            -e "s|__CERT_PASS__|${CERT_PASS}|g" \
+            -e "s|__TRUSTSTORE__|truststore-${INT_CA_NAME}|g" \
+            "$template" > "$core_config"
+    elif [[ -f "$example" ]]; then
+        # Fallback: patch the release's own CoreConfig.example.xml
+        info "Template not found — patching release CoreConfig.example.xml..."
+        cp "$example" "$core_config"
 
-    # Also update the example config for reference
-    if [[ -f "${TAK_RELEASE_DIR}/tak/CoreConfig.example.xml" ]]; then
-        cp "${TAK_RELEASE_DIR}/tak/CoreConfig.xml" "${TAK_RELEASE_DIR}/tak/CoreConfig.example.xml"
+        # Server identity
+        sed -i "s|serverId=\"[^\"]*\"|serverId=\"${server_id}\"|" "$core_config"
+
+        # Database connection
+        sed -i "/<connection / s|password=\"[^\"]*\"|password=\"${DB_PASSWORD}\"|" "$core_config"
+
+        # TLS / security keystores (server cert + password)
+        sed -i "s|keystoreFile=\"[^\"]*\"|keystoreFile=\"certs/files/${TAK_SERVER_NAME}.jks\"|g" "$core_config"
+        sed -i "s|keystorePass=\"[^\"]*\"|keystorePass=\"${CERT_PASS}\"|g" "$core_config"
+        sed -i "s|truststorePass=\"[^\"]*\"|truststorePass=\"${CERT_PASS}\"|g" "$core_config"
+
+        # Truststore (non-federation)
+        sed -i "/<security>/,/<\/security>/ s|truststoreFile=\"[^\"]*\"|truststoreFile=\"certs/files/truststore-${INT_CA_NAME}.jks\"|" "$core_config"
+
+        # Host IP in URLs
+        sed -i "s|host=\"https://[^\"]*\"|host=\"https://${HOST_IP}:8443\"|" "$core_config"
+        sed -i "s|webBaseUrl=\"[^\"]*\"|webBaseUrl=\"https://${HOST_IP}:8443/Marti\"|" "$core_config"
+
+        # Certificate signing org
+        sed -i "/<nameEntry name=\"O\"/ s|value=\"[^\"]*\"|value=\"${CERT_ORG}\"|" "$core_config"
+        sed -i "/<nameEntry name=\"OU\"/ s|value=\"[^\"]*\"|value=\"${CERT_OU}\"|" "$core_config"
+
+        # TAKServerCAConfig keystore
+        sed -i "/TAKServerCAConfig/ s|keystoreFile=\"[^\"]*\"|keystoreFile=\"certs/files/${TAK_SERVER_NAME}.jks\"|" "$core_config"
+        sed -i "/TAKServerCAConfig/ s|keystorePass=\"[^\"]*\"|keystorePass=\"${CERT_PASS}\"|" "$core_config"
+    else
+        abort "No CoreConfig template or example config found. Cannot configure the server."
+    fi
+
+    # Enable TAK Channels: add x509useGroupCache if not already present
+    if ! grep -q 'x509useGroupCache' "$core_config"; then
+        sed -i 's|<auth |<auth x509useGroupCache="true" |' "$core_config"
+        ok "TAK Channels enabled (x509useGroupCache)"
+    fi
+
+    # Keep the example in sync for reference
+    if [[ -f "$example" ]]; then
+        cp "$core_config" "$example"
     fi
 
     # Update cert-metadata.sh
@@ -616,6 +661,16 @@ build_and_start() {
     ${COMPOSE_CMD} build 2>&1 | tee -a "$LOGFILE"
     ok "Containers built"
 
+    # Hardened images (5.8+) run as tak (uid 1001, gid 0). The bind-mounted
+    # ./tak directory must be writable by that user, otherwise the server
+    # crashes with AccessDeniedException on TAKIgniteConfig.xml.
+    if [[ "$DOCKER_LAYOUT" == "hardened" ]]; then
+        info "Fixing directory ownership for hardened container (uid 1001:0)..."
+        chown -R 1001:0 "${TAK_RELEASE_DIR}/tak"
+        chmod -R g+rwX "${TAK_RELEASE_DIR}/tak"
+        ok "Directory ownership set for tak user"
+    fi
+
     info "Starting TAK Server containers..."
     ${COMPOSE_CMD} up -d 2>&1 | tee -a "$LOGFILE"
 
@@ -643,25 +698,38 @@ build_and_start() {
 # CERTIFICATE GENERATION
 #===============================================================================
 generate_certificates() {
+    # Hardened images run as non-root; run admin commands as root inside the container
+    local EXEC_USER=""
+    if [[ "$DOCKER_LAYOUT" == "hardened" ]]; then
+        EXEC_USER="-u root"
+    fi
+
     info "Generating Root CA: ${ROOT_CA_NAME}..."
-    docker exec takserver bash -c "cd /opt/tak/certs && ./makeRootCa.sh --ca-name '${ROOT_CA_NAME}'" 2>&1 | tee -a "$LOGFILE"
+    docker exec ${EXEC_USER} takserver bash -c "cd /opt/tak/certs && ./makeRootCa.sh --ca-name '${ROOT_CA_NAME}'" 2>&1 | tee -a "$LOGFILE"
     ok "Root CA created"
 
     info "Generating Intermediate CA: ${INT_CA_NAME}..."
-    docker exec takserver bash -c "cd /opt/tak/certs && echo y | ./makeCert.sh ca '${INT_CA_NAME}'" 2>&1 | tee -a "$LOGFILE"
+    docker exec ${EXEC_USER} takserver bash -c "cd /opt/tak/certs && echo y | ./makeCert.sh ca '${INT_CA_NAME}'" 2>&1 | tee -a "$LOGFILE"
     ok "Intermediate CA created"
 
     info "Generating server certificate for: ${TAK_SERVER_NAME}..."
-    docker exec takserver bash -c "cd /opt/tak/certs && ./makeCert.sh server '${TAK_SERVER_NAME}'" 2>&1 | tee -a "$LOGFILE"
+    docker exec ${EXEC_USER} takserver bash -c "cd /opt/tak/certs && ./makeCert.sh server '${TAK_SERVER_NAME}'" 2>&1 | tee -a "$LOGFILE"
     ok "Server certificate created"
 
     info "Generating admin certificate..."
-    docker exec takserver bash -c "cd /opt/tak/certs && echo y | ./makeCert.sh client admin" 2>&1 | tee -a "$LOGFILE"
+    docker exec ${EXEC_USER} takserver bash -c "cd /opt/tak/certs && echo y | ./makeCert.sh client admin" 2>&1 | tee -a "$LOGFILE"
     ok "Admin certificate created"
 
     info "Granting admin privileges..."
-    docker exec takserver bash -c "cd /opt/tak && java -jar utils/UserManager.jar certmod -A /opt/tak/certs/files/admin.pem" 2>&1 | tee -a "$LOGFILE"
+    docker exec ${EXEC_USER} takserver bash -c "cd /opt/tak && java -jar utils/UserManager.jar certmod -A /opt/tak/certs/files/admin.pem" 2>&1 | tee -a "$LOGFILE"
     ok "Admin privileges granted"
+
+    # If certs were generated as root, fix ownership so the tak user can read them after restart
+    if [[ "$DOCKER_LAYOUT" == "hardened" ]]; then
+        info "Fixing certificate file ownership..."
+        chown -R 1001:0 "${TAK_RELEASE_DIR}/tak/certs"
+        chmod -R g+rX "${TAK_RELEASE_DIR}/tak/certs"
+    fi
 
     # Restart to pick up new certs and config
     info "Restarting TAK Server to apply certificates..."
