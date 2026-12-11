@@ -99,16 +99,18 @@ This tells us the services have started
 * INFO com.bbn.marti.util.VersionBean - TAK Server version 5.0-RELEASE-29-HEAD
 This lets us know what version is running and that all services have started
 
-''' bash 
+``` bash 
 sudo docker top takserver | grep -oE 'takserver[a-z-]*\.jar|Launcher|messaging|api|retention|config|plugin' | sort | uniq -c
+
 sudo ss -tlnp | grep -E ':(8089|8443|8446|9000|9001)\b'
+
 sudo docker exec takserver tail -n 20 /opt/tak/logs/takserver-api.log
-'''
+```
 
 ## Get the WebUi Certificate 
-''' bash 
+``` bash 
 sudo docker cp takserver:/opt/tak/certs/files/admin.p12 ./admin.p12
-'''
+```
 This copies the WEbUi admin certificate from the docker container to you current working directory.
 
 You need to put the admin.p12 certificate into your web browser in order to acces the dashboard
