@@ -674,24 +674,25 @@ build_and_start() {
     info "Starting TAK Server containers..."
     ${COMPOSE_CMD} up -d 2>&1 | tee -a "$LOGFILE"
 
-    info "Waiting for TAK Server to initialise (this may take 1-3 minutes)..."
-    local timeout=180
+    # The server won't fully start yet — it needs certificates that are generated
+    # in the next step. Just wait for the container to accept exec commands.
+    info "Waiting for containers to be ready for certificate generation..."
+    local timeout=60
     local elapsed=0
     while [[ $elapsed -lt $timeout ]]; do
-        if docker logs takserver 2>&1 | grep -q "Started TAK Server"; then
+        if docker exec takserver true 2>/dev/null; then
             break
         fi
-        sleep 5
-        elapsed=$((elapsed + 5))
+        sleep 3
+        elapsed=$((elapsed + 3))
         echo -ne "\r  Waiting... ${elapsed}s / ${timeout}s"
     done
     echo ""
 
     if [[ $elapsed -ge $timeout ]]; then
-        warn "TAK Server may still be starting. Check: docker logs takserver"
-    else
-        ok "TAK Server is running"
+        abort "Containers failed to start. Check: docker logs takserver"
     fi
+    ok "Containers running (full startup after certificate generation)"
 }
 
 #===============================================================================
@@ -720,35 +721,52 @@ generate_certificates() {
     docker exec ${EXEC_USER} takserver bash -c "cd /opt/tak/certs && echo y | ./makeCert.sh client admin" 2>&1 | tee -a "$LOGFILE"
     ok "Admin certificate created"
 
-    info "Granting admin privileges..."
-    docker exec ${EXEC_USER} takserver bash -c "cd /opt/tak && java -jar utils/UserManager.jar certmod -A /opt/tak/certs/files/admin.pem" 2>&1 | tee -a "$LOGFILE"
-    ok "Admin privileges granted"
-
-    # If certs were generated as root, fix ownership so the tak user can read them after restart
+    # Fix ownership so the tak user can read certs after restart
     if [[ "$DOCKER_LAYOUT" == "hardened" ]]; then
         info "Fixing certificate file ownership..."
         chown -R 1001:0 "${TAK_RELEASE_DIR}/tak/certs"
         chmod -R g+rX "${TAK_RELEASE_DIR}/tak/certs"
     fi
 
-    # Restart to pick up new certs and config
-    info "Restarting TAK Server to apply certificates..."
+    # Restart so the server loads the newly generated certificates.
+    # The first boot crashed because no keystore existed yet — this restart
+    # is what actually brings the API process up.
+    info "Restarting TAK Server to load certificates..."
     cd "${TAK_RELEASE_DIR}"
     ${COMPOSE_CMD} restart 2>&1 | tee -a "$LOGFILE"
 
-    info "Waiting for TAK Server to come back online..."
-    local timeout=180
+    info "Waiting for TAK Server to become healthy (this may take 2-4 minutes)..."
+    local timeout=240
     local elapsed=0
     while [[ $elapsed -lt $timeout ]]; do
-        if docker logs takserver 2>&1 | tail -20 | grep -q "Started TAK Server"; then
+        local health
+        health=$(docker inspect --format='{{.State.Health.Status}}' takserver 2>/dev/null || echo "unknown")
+        if [[ "$health" == "healthy" ]]; then
             break
+        fi
+        # Fallback: some images have no healthcheck — check logs instead
+        if [[ "$health" == "unknown" || "$health" == "" ]]; then
+            if docker logs takserver 2>&1 | tail -50 | grep -q "Started TAK Server"; then
+                break
+            fi
         fi
         sleep 5
         elapsed=$((elapsed + 5))
-        echo -ne "\r  Waiting... ${elapsed}s / ${timeout}s"
+        echo -ne "\r  Waiting... ${elapsed}s / ${timeout}s (${health})"
     done
     echo ""
-    ok "TAK Server restarted with certificates"
+
+    if [[ $elapsed -ge $timeout ]]; then
+        warn "TAK Server may still be starting. Check: docker logs -f takserver"
+        warn "If the API log shows errors, run: docker exec takserver cat /opt/tak/logs/takserver-api.log"
+    else
+        ok "TAK Server is running with certificates"
+    fi
+
+    # The API must be up before UserManager can connect via Ignite
+    info "Granting admin privileges..."
+    docker exec ${EXEC_USER} takserver bash -c "cd /opt/tak && java -jar utils/UserManager.jar certmod -A /opt/tak/certs/files/admin.pem" 2>&1 | tee -a "$LOGFILE"
+    ok "Admin privileges granted"
 }
 
 #===============================================================================
