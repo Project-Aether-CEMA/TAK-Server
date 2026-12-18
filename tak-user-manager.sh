@@ -30,9 +30,9 @@ abort() { err "$1"; exit 1; }
 
 normalize_package_type() {
     case "$(echo "${1:-}" | tr '[:upper:]' '[:lower:]')" in
-        android|atak) echo "android" ;;
+        atak) echo "atak" ;;
         itak) echo "itak" ;;
-        *) abort "Package must be 'android' or 'itak'." ;;
+        *) abort "Package must be 'atak' or 'itak'." ;;
     esac
 }
 
@@ -172,16 +172,15 @@ package_user_legacy() {
 PREFEOF
         cat > "${tmp_dir}/MANIFEST/manifest.xml" <<MANIFESTEOF
 <MissionPackageManifest version="2">
-<Configuration>
+  <Configuration>
     <Parameter name="uid" value="${uuid}"/>
-    <Parameter name="name" value="${TAK_SERVER_NAME//[^A-Za-z0-9]/_}_${username}"/>
+    <Parameter name="name" value="TAK_Server.zip"/>
     <Parameter name="onReceiveDelete" value="true"/>
-</Configuration>
-<Contents>
-    <Content ignore="false" zipEntry="certs/caCert.p12"/>
-    <Content ignore="false" zipEntry="certs/clientCert.p12"/>
+  </Configuration>
+  <Contents>
     <Content ignore="false" zipEntry="certs/config.pref"/>
-</Contents>
+    <Content ignore="false" zipEntry="certs/caCert.p12"/>
+  </Contents>
 </MissionPackageManifest>
 MANIFESTEOF
         local zip_file="${output_dir}/${username}_ATAK.zip"
@@ -237,7 +236,8 @@ MANIFESTEOF
 
 #===============================================================================
 # PACKAGE USER CERTS USING THE USER MANAGER TEMPLATES
-# Android uses auto-enrollment; iTAK uses a client certificate.
+# ATAK and iTAK use the generated client certificate directly.  This avoids
+# prompting for TAK Server username/password credentials during import.
 #===============================================================================
 package_user() {
     local package_type
@@ -267,9 +267,10 @@ package_user() {
     local uuid
     uuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16 | sed 's/\(........\)\(....\)\(....\)\(....\)\(............\)/\1-\2-\3-\4-\5/')
 
-    if [[ "$package_type" == "android" ]]; then
+    if [[ "$package_type" == "atak" ]]; then
         mkdir -p "${tmp_dir}/certs" "${tmp_dir}/MANIFEST"
         cp "${certs_dir}/${truststore}" "${tmp_dir}/certs/caCert.p12"
+        cp "${certs_dir}/${username}.p12" "${tmp_dir}/certs/clientCert.p12"
         cat > "${tmp_dir}/certs/config.pref" <<PREFEOF
 <?xml version='1.0' encoding='ASCII' standalone='yes'?>
 <preferences>
@@ -280,9 +281,10 @@ package_user() {
     <entry key="connectString0" class="class java.lang.String">${connect_string}</entry>
     <entry key="caLocation0" class="class java.lang.String">cert/caCert.p12</entry>
     <entry key="caPassword0" class="class java.lang.String">${CERT_PASS}</entry>
-    <entry key="enrollForCertificateWithTrust0" class="class java.lang.Boolean">true</entry>
-    <entry key="useAuth0" class="class java.lang.Boolean">true</entry>
-    <entry key="cacheCreds0" class="class java.lang.String">Cache credentials</entry>
+    <entry key="clientPassword0" class="class java.lang.String">${CERT_PASS}</entry>
+    <entry key="certificateLocation0" class="class java.lang.String">cert/clientCert.p12</entry>
+    <entry key="enrollForCertificateWithTrust0" class="class java.lang.Boolean">false</entry>
+    <entry key="useAuth0" class="class java.lang.Boolean">false</entry>
   </preference>
   <preference version="1" name="com.atakmap.app_preferences">
     <entry key="displayServerConnectionWidget" class="class java.lang.Boolean">true</entry>
@@ -296,16 +298,17 @@ PREFEOF
 <MissionPackageManifest version="2">
   <Configuration>
     <Parameter name="uid" value="${uuid}"/>
-    <Parameter name="name" value="${TAK_SERVER_NAME//[^A-Za-z0-9]/_}_${username}"/>
+    <Parameter name="name" value="TAK_Server.zip"/>
     <Parameter name="onReceiveDelete" value="true"/>
   </Configuration>
   <Contents>
     <Content ignore="false" zipEntry="certs/config.pref"/>
     <Content ignore="false" zipEntry="certs/caCert.p12"/>
+    <Content ignore="false" zipEntry="certs/clientCert.p12"/>
   </Contents>
 </MissionPackageManifest>
 MANIFESTEOF
-        local zip_file="${output_dir}/${username}_Android.zip"
+        local zip_file="${output_dir}/${username}_ATAK.zip"
         (cd "${tmp_dir}" && zip -qr "$zip_file" certs MANIFEST)
     else
         cp "${certs_dir}/${truststore}" "${tmp_dir}/caCert.p12"
@@ -409,16 +412,17 @@ main() {
         echo -e "${BOLD}TAK Server User Manager${NC}"
         echo ""
         echo -e "${BOLD}Usage:${NC}"
-        echo "  sudo $0 create android <username>    Create user + Android ZIP"
+        echo "  sudo $0 create atak <username>      Create user + ATAK ZIP"
         echo "  sudo $0 create itak <username>       Create user + iTAK ZIP"
         echo "  sudo $0 create <package> <username> --admin"
-        echo "  sudo $0 package android <username>   Repackage an Android ZIP"
+        echo "  sudo $0 package atak <username>     Repackage an ATAK ZIP"
         echo "  sudo $0 package itak <username>      Repackage an iTAK ZIP"
         echo "  sudo $0 delete <username>           Revoke user certificate"
         echo "  sudo $0 list                        List all users and packages"
         echo ""
         echo -e "${BOLD}Examples:${NC}"
-        echo "  sudo $0 create android operator1"
+        echo "  sudo $0 create atak operator1"
+        echo "  sudo $0 package atak Test"
         echo "  sudo $0 create itak teamlead --admin"
         echo "  sudo $0 list"
         exit 0
