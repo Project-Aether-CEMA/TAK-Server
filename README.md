@@ -119,7 +119,6 @@ MyTechNet has a great guide for most browsers at https://mytecknet.com/lets-buil
 Then visit https://<ipaddess>:8443/Marti
 
 
-
 ## User Management
 
 After deployment, use the user manager to create users and their deployment packages:
@@ -154,7 +153,7 @@ Each `create` command produces a `.dp.zip` file in the `user-packages/` director
 ## Client/User Deployment
 **To deploy to a TAK client:** transfer the `.dp.zip` to the device and import it via Settings > Import > Local SD. The connection profile and certificates are applied automatically.
 Android users will need to save the `.dp.zip` in a directory that the atak app can access. Saving it to the root of an SD card is recommended. If there's no SD card inserted we recommend using the root of the /atak/ directory.
-iOS users <to be completed>
+iOS users can import via Settings > Network > Servers. The `.dp.zip` file should be saved in the root of the Files/Downloads directory for ease of locating.
 
 ## File Structure
 
