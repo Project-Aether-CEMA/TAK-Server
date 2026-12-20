@@ -32,7 +32,8 @@ normalize_package_type() {
     case "$(echo "${1:-}" | tr '[:upper:]' '[:lower:]')" in
         atak) echo "atak" ;;
         itak) echo "itak" ;;
-        *) abort "Package must be 'atak' or 'itak'." ;;
+        win|wintak) echo "win" ;;
+        *) abort "Package must be 'atak', 'itak', or 'win'." ;;
     esac
 }
 
@@ -117,7 +118,7 @@ create_user() {
 
 #===============================================================================
 # PACKAGE USER CERTS
-# Creates one client-compatible ZIP in either ATAK or iTAK format.
+# Creates one client-compatible ZIP in ATAK, iTAK, or WinTAK format.
 #===============================================================================
 package_user_legacy() {
     local package_type="$1"
@@ -128,6 +129,12 @@ package_user_legacy() {
     tmp_dir=$(mktemp -d)
 
     package_type=$(normalize_package_type "$package_type")
+    if [[ -z "$username" ]]; then
+        abort "Username required: ./tak-user-manager.sh package <atak|itak|win> <username>"
+    fi
+    if [[ ! "$username" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+        abort "Username must contain only letters, numbers, hyphens, and underscores."
+    fi
     if [[ ! -f "${certs_dir}/${username}.p12" ]]; then
         abort "No certificate found for '${username}'. Create the user first."
     fi
@@ -236,7 +243,7 @@ MANIFESTEOF
 
 #===============================================================================
 # PACKAGE USER CERTS USING THE USER MANAGER TEMPLATES
-# ATAK and iTAK use the generated client certificate directly.  This avoids
+# ATAK, iTAK, and WinTAK use the generated client certificate directly. This avoids
 # prompting for TAK Server username/password credentials during import.
 #===============================================================================
 package_user() {
@@ -248,6 +255,12 @@ package_user() {
     local tmp_dir
     tmp_dir=$(mktemp -d)
 
+    if [[ -z "$username" ]]; then
+        abort "Username required: ./tak-user-manager.sh package <atak|itak|win> <username>"
+    fi
+    if [[ ! "$username" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+        abort "Username must contain only letters, numbers, hyphens, and underscores."
+    fi
     if [[ ! -f "${certs_dir}/${username}.p12" ]]; then
         abort "No certificate found for '${username}'. Create the user first."
     fi
@@ -267,7 +280,47 @@ package_user() {
     local uuid
     uuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16 | sed 's/\(........\)\(....\)\(....\)\(....\)\(............\)/\1-\2-\3-\4-\5/')
 
-    if [[ "$package_type" == "atak" ]]; then
+    if [[ "$package_type" == "win" ]]; then
+        # WinTAK's connection package is a single data package whose manifest
+        # directly identifies its preferences and certificate files.
+        mkdir -p "${tmp_dir}/certs" "${tmp_dir}/MANIFEST"
+        cp "${certs_dir}/${truststore}" "${tmp_dir}/certs/caCert.p12"
+        cp "${certs_dir}/${username}.p12" "${tmp_dir}/certs/clientCert.p12"
+        cat > "${tmp_dir}/certs/config.pref" <<PREFEOF
+<?xml version='1.0' encoding='ASCII' standalone='yes'?>
+<preferences>
+  <preference version="1" name="cot_streams">
+    <entry key="count" class="class java.lang.Integer">1</entry>
+    <entry key="description0" class="class java.lang.String">${TAK_SERVER_NAME}</entry>
+    <entry key="enabled0" class="class java.lang.Boolean">true</entry>
+    <entry key="connectString0" class="class java.lang.String">${connect_string}</entry>
+    <entry key="caLocation0" class="class java.lang.String">certs/caCert.p12</entry>
+    <entry key="caPassword0" class="class java.lang.String">${CERT_PASS}</entry>
+    <entry key="clientCertificate0" class="class java.lang.String">certs/clientCert.p12</entry>
+    <entry key="clientCertificatePassword0" class="class java.lang.String">${CERT_PASS}</entry>
+  </preference>
+  <preference version="1" name="com.atakmap.app_preferences">
+    <entry key="displayServerConnectionWidget" class="class java.lang.Boolean">true</entry>
+  </preference>
+</preferences>
+PREFEOF
+        cat > "${tmp_dir}/MANIFEST/manifest.xml" <<MANIFESTEOF
+<MissionPackageManifest version="2">
+  <Configuration>
+    <Parameter name="uid" value="${uuid}"/>
+    <Parameter name="name" value="${username}_WinTAK.zip"/>
+    <Parameter name="onReceiveDelete" value="true"/>
+  </Configuration>
+  <Contents>
+    <Content ignore="false" zipEntry="certs/config.pref" mimeType="application/x-tak-config"/>
+    <Content ignore="false" zipEntry="certs/caCert.p12" mimeType="application/x-pkcs12"/>
+    <Content ignore="false" zipEntry="certs/clientCert.p12" mimeType="application/x-pkcs12"/>
+  </Contents>
+</MissionPackageManifest>
+MANIFESTEOF
+        local zip_file="${output_dir}/${username}_WinTAK.zip"
+        (cd "${tmp_dir}" && zip -qr "$zip_file" certs MANIFEST)
+    elif [[ "$package_type" == "atak" ]]; then
         mkdir -p "${tmp_dir}/certs" "${tmp_dir}/MANIFEST"
         cp "${certs_dir}/${truststore}" "${tmp_dir}/certs/caCert.p12"
         cp "${certs_dir}/${username}.p12" "${tmp_dir}/certs/clientCert.p12"
@@ -283,8 +336,6 @@ package_user() {
     <entry key="caPassword0" class="class java.lang.String">${CERT_PASS}</entry>
     <entry key="clientPassword0" class="class java.lang.String">${CERT_PASS}</entry>
     <entry key="certificateLocation0" class="class java.lang.String">cert/clientCert.p12</entry>
-    <entry key="enrollForCertificateWithTrust0" class="class java.lang.Boolean">false</entry>
-    <entry key="useAuth0" class="class java.lang.Boolean">false</entry>
   </preference>
   <preference version="1" name="com.atakmap.app_preferences">
     <entry key="displayServerConnectionWidget" class="class java.lang.Boolean">true</entry>
@@ -298,7 +349,7 @@ PREFEOF
 <MissionPackageManifest version="2">
   <Configuration>
     <Parameter name="uid" value="${uuid}"/>
-    <Parameter name="name" value="TAK_Server.zip"/>
+    <Parameter name="name" value="${TAK_SERVER_NAME} - ${username} (${package_type})"/>
     <Parameter name="onReceiveDelete" value="true"/>
   </Configuration>
   <Contents>
@@ -340,7 +391,11 @@ PREFEOF
     echo ""
     echo -e "  ${BOLD}Deploy to ${package_type}:${NC}"
     echo -e "  1. Copy ${CYAN}${zip_file}${NC} to the device"
-    echo -e "  2. Import via: Settings > Import > Local SD"
+    if [[ "$package_type" == "win" ]]; then
+        echo -e "  2. In WinTAK, open Settings > Network Preferences > Manage Server Connections and import the ZIP"
+    else
+        echo -e "  2. Import via: Settings > Import > Local SD"
+    fi
     echo -e "  3. Certificate password: ${CERT_PASS}"
     echo ""
 }
@@ -417,12 +472,14 @@ main() {
         echo "  sudo $0 create <package> <username> --admin"
         echo "  sudo $0 package atak <username>     Repackage an ATAK ZIP"
         echo "  sudo $0 package itak <username>      Repackage an iTAK ZIP"
+        echo "  sudo $0 package win <username>       Create a WinTAK ZIP"
         echo "  sudo $0 delete <username>           Revoke user certificate"
         echo "  sudo $0 list                        List all users and packages"
         echo ""
         echo -e "${BOLD}Examples:${NC}"
         echo "  sudo $0 create atak operator1"
         echo "  sudo $0 package atak Test"
+        echo "  sudo $0 package win Test"
         echo "  sudo $0 create itak teamlead --admin"
         echo "  sudo $0 list"
         exit 0
