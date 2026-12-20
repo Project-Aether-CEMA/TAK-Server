@@ -281,22 +281,12 @@ package_user() {
     uuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16 | sed 's/\(........\)\(....\)\(....\)\(....\)\(............\)/\1-\2-\3-\4-\5/')
 
     if [[ "$package_type" == "win" ]]; then
-        # WinTAK imports the connection package from an outer data package.
-        # Keep the certs and config in a nested package, each under a random
-        # folder, so Import Manager processes the inner package on extraction.
-        local outer_dir="${tmp_dir}/outer"
-        local inner_dir="${tmp_dir}/inner"
-        local outer_folder inner_folder inner_name uuid_inner
-        outer_folder=$(openssl rand -hex 16)
-        inner_folder=$(openssl rand -hex 16)
-        uuid_inner=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16)
-        inner_name="${username}_WinTAK_inner.zip"
-
-        mkdir -p "${inner_dir}/MANIFEST" "${inner_dir}/${inner_folder}" \
-                 "${outer_dir}/MANIFEST" "${outer_dir}/${outer_folder}"
-        cp "${certs_dir}/${truststore}" "${inner_dir}/${inner_folder}/caCert.p12"
-        cp "${certs_dir}/${username}.p12" "${inner_dir}/${inner_folder}/clientCert.p12"
-        cat > "${inner_dir}/${inner_folder}/config.pref" <<PREFEOF
+        # WinTAK's connection package is a single data package whose manifest
+        # directly identifies its preferences and certificate files.
+        mkdir -p "${tmp_dir}/certs" "${tmp_dir}/MANIFEST"
+        cp "${certs_dir}/${truststore}" "${tmp_dir}/certs/caCert.p12"
+        cp "${certs_dir}/${username}.p12" "${tmp_dir}/certs/clientCert.p12"
+        cat > "${tmp_dir}/certs/config.pref" <<PREFEOF
 <?xml version='1.0' encoding='ASCII' standalone='yes'?>
 <preferences>
   <preference version="1" name="cot_streams">
@@ -304,33 +294,17 @@ package_user() {
     <entry key="description0" class="class java.lang.String">${TAK_SERVER_NAME}</entry>
     <entry key="enabled0" class="class java.lang.Boolean">true</entry>
     <entry key="connectString0" class="class java.lang.String">${connect_string}</entry>
-    <entry key="caLocation0" class="class java.lang.String">cert/caCert.p12</entry>
+    <entry key="caLocation0" class="class java.lang.String">certs/caCert.p12</entry>
     <entry key="caPassword0" class="class java.lang.String">${CERT_PASS}</entry>
-    <entry key="clientPassword0" class="class java.lang.String">${CERT_PASS}</entry>
-    <entry key="certificateLocation0" class="class java.lang.String">cert/clientCert.p12</entry>
+    <entry key="clientCertificate0" class="class java.lang.String">certs/clientCert.p12</entry>
+    <entry key="clientCertificatePassword0" class="class java.lang.String">${CERT_PASS}</entry>
   </preference>
   <preference version="1" name="com.atakmap.app_preferences">
     <entry key="displayServerConnectionWidget" class="class java.lang.Boolean">true</entry>
   </preference>
 </preferences>
 PREFEOF
-        cat > "${inner_dir}/MANIFEST/manifest.xml" <<MANIFESTEOF
-<MissionPackageManifest version="2">
-  <Configuration>
-    <Parameter name="uid" value="${uuid_inner}"/>
-    <Parameter name="name" value="${inner_name}"/>
-    <Parameter name="onReceiveDelete" value="true"/>
-  </Configuration>
-  <Contents>
-    <Content ignore="false" zipEntry="${inner_folder}/config.pref"/>
-    <Content ignore="false" zipEntry="${inner_folder}/caCert.p12"/>
-    <Content ignore="false" zipEntry="${inner_folder}/clientCert.p12"/>
-  </Contents>
-</MissionPackageManifest>
-MANIFESTEOF
-        (cd "${inner_dir}" && zip -qr "${outer_dir}/${outer_folder}/${inner_name}" MANIFEST "${inner_folder}")
-
-        cat > "${outer_dir}/MANIFEST/manifest.xml" <<MANIFESTEOF
+        cat > "${tmp_dir}/MANIFEST/manifest.xml" <<MANIFESTEOF
 <MissionPackageManifest version="2">
   <Configuration>
     <Parameter name="uid" value="${uuid}"/>
@@ -338,12 +312,14 @@ MANIFESTEOF
     <Parameter name="onReceiveDelete" value="true"/>
   </Configuration>
   <Contents>
-    <Content ignore="false" zipEntry="${outer_folder}/${inner_name}"/>
+    <Content ignore="false" zipEntry="certs/config.pref" mimeType="application/x-tak-config"/>
+    <Content ignore="false" zipEntry="certs/caCert.p12" mimeType="application/x-pkcs12"/>
+    <Content ignore="false" zipEntry="certs/clientCert.p12" mimeType="application/x-pkcs12"/>
   </Contents>
 </MissionPackageManifest>
 MANIFESTEOF
         local zip_file="${output_dir}/${username}_WinTAK.zip"
-        (cd "${outer_dir}" && zip -qr "$zip_file" MANIFEST "${outer_folder}")
+        (cd "${tmp_dir}" && zip -qr "$zip_file" certs MANIFEST)
     elif [[ "$package_type" == "atak" ]]; then
         mkdir -p "${tmp_dir}/certs" "${tmp_dir}/MANIFEST"
         cp "${certs_dir}/${truststore}" "${tmp_dir}/certs/caCert.p12"
@@ -416,7 +392,7 @@ PREFEOF
     echo -e "  ${BOLD}Deploy to ${package_type}:${NC}"
     echo -e "  1. Copy ${CYAN}${zip_file}${NC} to the device"
     if [[ "$package_type" == "win" ]]; then
-        echo -e "  2. In WinTAK, use Import Manager > Import Files and select the ZIP"
+        echo -e "  2. In WinTAK, open Settings > Network Preferences > Manage Server Connections and import the ZIP"
     else
         echo -e "  2. Import via: Settings > Import > Local SD"
     fi
