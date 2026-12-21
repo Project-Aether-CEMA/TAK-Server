@@ -1,276 +1,164 @@
-# TAK Server Docker - Easy deployment
+﻿# TAK Server Docker deployment
 
+A small toolkit for deploying TAK Server Docker and managing client certificates and deployment packages.
 
 ## Features
 
-- **Architecture auto-detection** - single script handles AMD64 and ARM64 with no manual configuration
-- **Interactive setup wizard** - prompts for server name, certificate metadata, CA names, passwords
-- **Logical PostgreSQL** - `wal_level = logical` enabled for replication and external service integration
-- **User management** - create users, generate certificates, and package everything into a deployment ZIP with one command
-- **ATAK/iTAK/WinTAK ready** - deployment ZIPs include connection profiles that import directly into TAK clients
+- Interactive TAK Server setup with AMD64 and ARM64 architecture detection.
+- Supports standard, hardened, and flat Docker release layouts detected by the installer.
+- Generates server, CA, admin, and client certificates.
+- Creates ATAK/iTAK client deployment packages and supports user certificate revocation.
+- Includes cleanup and PostgreSQL configuration files.
 
-# Confirmed to works with 
-| Device | Os | Docker | Tak Version | 
-|---|---|---|---|
-|[Raspberry Pi 5 ] | Debian Bookworm | Yes | takserver-docker-5.8-hardened | 
+## Confirmed to work with
 
-Note - further devices and Os will be tested and updated here.
+| Device | Operating system | Docker | TAK Server release |
+| --- | --- | --- | --- |
+| Raspberry Pi 5 | Debian Bookworm (64-bit) | Yes | `takserver-docker-hardened-5.8` |
+
+Other devices and releases have not yet been confirmed by this project.
 
 ## Prerequisites
 
-- A Linux host: Debian, Ubuntu (including Raspberry Pi OS 64-bit), Rocky Linux, or RHEL
-- Docker Engine with the `compose` plugin installed
-- 4 GB RAM minimum (8 GB recommended, especially on ARM64)
-- 2 GB free disk space minimum (more for ARM64 builds)
-- An internet connection (for Docker image pulls during build)
+- A supported 64-bit Linux host (Debian/Ubuntu/Raspberry Pi OS, Rocky Linux, or RHEL).
+- Docker Engine and Docker Compose plugin (or legacy `docker-compose`).
+- At least 4 GB RAM (8 GB recommended; ARM64 builds can need additional memory).
+- At least 2 GB free disk space, plus space for the downloaded release and Docker build.
+- Internet access to download the official release and build/pull its Docker images.
+- `sudo` privileges.
 
-The script runs a full preflight check before doing anything and will auto-install missing tools. If you want to install them in advance:
+The installer checks for and can install several host utilities (including `zip`, `unzip`, `openssl`, `curl`, and `iproute2`) when supported by the host package manager.
 
-```bash
-# Debian / Ubuntu / Raspberry Pi OS
-sudo apt install unzip zip openssl curl sed grep iproute2 coreutils
+## Download the TAK Docker images
 
-# Rocky Linux / RHEL
-sudo dnf install unzip zip openssl curl sed grep iproute coreutils
-```
+The official Docker release is distributed as a ZIP by the TAK Product Center; it is not a public Docker Hub image.
 
-## Download the TAK Server Docker Release
+1. Create or sign in to your account at [tak.gov](https://tak.gov/).
+2. Open **Products → TAK Server** and download the latest **TAKSERVER-DOCKER** release ZIP. Use the release that your account is authorized to access.
+3. Copy the ZIP to the repository's `deployment/` folder on the Linux host. Keep the ZIP filename unchanged.
+4. Run the installer from that folder as described below. It extracts the release and builds the Docker images locally.
 
-Before running the deployment script you need the official TAK Server Docker release from the TAK Product Center.
+## Install TAK Server
 
-1. Create a free account at [tak.gov](https://tak.gov) if you do not have one.
-2. Log in and navigate to **Products > [TAK Server](https://tak.gov/products/tak-server)**.
-3. Download the latest **TAKSERVER-DOCKER** release ZIP, for example `takserver-docker-5.5-RELEASE-58.zip`. The exact version number will change as new releases are published — always use the latest available.
-4. Place the downloaded ZIP file in the root of this repository directory.
-
-> **Note:** Both **standard** and **hardened** TAK Server Docker releases are supported. The deployment script automatically detects the Dockerfile layout inside the ZIP and selects the correct files for your architecture — no manual configuration needed.
-
-## Installation
-
-Clone this repository and place the TAK Server Docker ZIP inside it:
+Clone the repository and enter the deployment folder:
 
 ```bash
 git clone https://github.com/Project-Aether-CEMA/TAK-Server.git
-cd TAK-Server
-
-# Make docker files executable 
-sudo chmod +x <takserver-docker-X.X-RELEASE-XX.zip> deploy-tak.sh cleanup.sh tak-user-manager.sh
-
-# Copy your downloaded release ZIP into this directory, then run:
-sudo ./deploy-tak.sh <takserver-docker-X.X-RELEASE-XX.zip>
+cd TAK-Server/deployment
+chmod +x deploy-tak.sh cleanup.sh tak-user-manager.sh
+sudo ./deploy-tak.sh takserver-docker-X.X-RELEASE-XX.zip
 ```
 
-Replace `<takserver-docker-X.X-RELEASE-XX.zip>` with the actual filename of the release you downloaded.
+Replace the example ZIP name with the exact file you downloaded. The installer prompts for server/certificate settings, extracts the release, builds the images, generates certificates, and starts the services. It prints the extracted release directory and important passwords at the end. Save those passwords securely; they are not displayed again.
 
-# Server Configuration Help
+### Server configuration prompts
 
-`deploy-tak.sh` asks the following questions during setup. Press **Enter** to accept the default shown in each prompt.
+Press **Enter** to accept a displayed default. Review these values carefully:
 
-| # | Prompt | Variable | Default | Blank allowed? | Notes |
-|---|--------|----------|---------|----------------|-------|
-| 1 | TAK Server Name | `TAK_SERVER_NAME` | System hostname | Yes, uses default | Used in the server certificate and keystore filename (`certs/files/<name>.jks`). Case-sensitive. |
-| 2 | Country (2-letter code) | `CERT_COUNTRY` | `GB` | Yes, uses default | 2-letter ISO code. Not validated by the script. |
-| 3 | State/Province | `CERT_STATE` | `England` | Yes, uses default | Certificate Distinguished Name field. |
-| 4 | City | `CERT_CITY` | `London` | Yes, uses default | Certificate Distinguished Name field. |
-| 5 | Organisation | `CERT_ORG` | `TAK` | Yes, uses default | Certificate Distinguished Name field. |
-| 6 | Organisational Unit | `CERT_OU` | `TAK` | Yes, uses default | Certificate Distinguished Name field. |
-| 7 | Root CA Name | `ROOT_CA_NAME` | *(none)* | Yes, **auto-generates** | Blank produces `<12 random hex chars>-ROOT-CA`. Custom names have spaces replaced with hyphens and are uppercased. |
-| 8 | Intermediate CA Name | `INT_CA_NAME` | *(none)* | Yes, **auto-generates** | Blank produces `<12 random hex chars>-INT-CA`. Same formatting as the Root CA. |
-| 9 | Certificate password | `CERT_PASS` | `atakatak` | Yes, uses default | Protects keystores and client certificates. `atakatak` is TAK's publicly known default; change it for anything beyond testing. |
-| – | PostgreSQL password | `DB_PASSWORD` | Auto-generated (20 alphanumeric chars) | Not prompted | Generated by the script and displayed at the end of deployment. Save it. |
-| 10 | Server IP address | `HOST_IP` | Auto-detected from the default route interface (falls back to `0.0.0.0`) | Yes, uses detected value | Should be the address clients connect to. `0.0.0.0` is not usable for clients. |
-| 11 | Enable Certificate Auto-Enrollment? | `CERT_ENROLLMENT` | Yes | Yes, defaults to yes | Sets `true` or `false`. |
-| 12 | Enable Federation (server-to-server)? | `FEDERATION` | No | Yes, defaults to no | Sets `true` or `false`. |
+| Setting | What to enter / default | Guidance |
+| --- | --- | --- |
+| Server name | Hostname | Used in the server certificate and keystore filename. |
+| Country | `GB` | Two-letter country code. |
+| State, city, organisation, unit | `England`, `London`, `TAK`, `TAK` | Certificate identity fields; replace placeholders as appropriate. |
+| Root and intermediate CA names | Generated if blank | Custom names are uppercased and spaces become hyphens. |
+| Certificate password | `atakatak` | Change this default, especially outside a test environment. It protects client certificates and is needed for import. |
+| Server IP/address | Detected host address | Confirm this is the address reachable by clients; do not leave `0.0.0.0` as a client address. |
+| Certificate auto-enrollment | Yes | Choose according to your deployment policy. |
+| Federation | No | Enable only if you intend to configure server-to-server federation. |
 
-### Recommended changes from defaults
+The database password is generated automatically and shown in the completion summary. Store both generated and chosen passwords securely.
 
-- **Certificate password:** use something other than `atakatak`.
-- **Server IP:** confirm the detected address is the one clients will use.
-- **Organisation / OU:** replace the `TAK` placeholders with values that identify you.
+## Check that the server has started
 
-## Post Server checkup 
-Check to makesure that deployment has gone right 
-Note - 
-Within the log, we are looking for a few messages at minimum:
-* INFO c.b.marti.nio.netty.NioNettyBuilder - Successfully Started Netty Server for TlsServerInitializer on Port 8089 with watermark WriteBufferWaterMark(low: 2048, high: 4096)
-This lets us know that the client-to-server listener is started and is accepting clients
-* INFO com.bbn.marti.nio.server.NioServer - Server started
-This tells us the services have started
-* INFO com.bbn.marti.util.VersionBean - TAK Server version 5.0-RELEASE-29-HEAD
-This lets us know what version is running and that all services have started
-
-``` bash 
-sudo docker top takserver | grep -oE 'takserver[a-z-]*\.jar|Launcher|messaging|api|retention|config|plugin' | sort | uniq -c
-
-sudo ss -tlnp | grep -E ':(8089|8443|8446|9000|9001)\b'
-
-sudo docker exec takserver tail -n 20 /opt/tak/logs/takserver-api.log
-```
-
-## Get the WebUi Certificate 
-``` bash 
-sudo docker cp takserver:/opt/tak/certs/files/admin.p12 ./admin.p12
-```
-This copies the WEbUi admin certificate from the docker container to you current working directory.
-
-You need to put the admin.p12 certificate into your web browser in order to acces the dashboard
-MyTechNet has a great guide for most browsers at https://mytecknet.com/lets-build-a-tak-server/#post-configuration-tasks under Post-Configuration.
-
-Then visit https://<ipaddess>:8443/Marti
-
-
-
-# User Management
-
-After deployment, use the user manager to create users and their deployment packages:
+The installer waits for startup and reports whether the container became healthy. From the extracted release directory shown by the installer, check:
 
 ```bash
-# Create a standard user (generates cert + deployment ZIP)
+cd /path/to/takserver-docker-X.X-RELEASE-XX
+docker compose ps
+docker logs --tail 200 takserver
+sudo ss -tlnp | grep -E ':(8089|8443|8446|9000|9001)\b'
+docker exec takserver tail -n 50 /opt/tak/logs/takserver-api.log
+```
+
+Look for the TAK Server startup message (for example, `Started TAK Server` / `Server started`) and a listening TLS service on port `8089`. The Web UI is normally at `https://<server-address>:8443/Marti`. If startup fails, inspect `docker logs takserver` and the API log for configuration or certificate errors.
+
+## Get the admin certificate for the Web UI
+
+The installer creates `admin.p12` inside the running container. From the deployment folder, copy it to a protected location on the host:
+
+```bash
+cd /path/to/TAK-Server/deployment
+docker cp takserver:/opt/tak/certs/files/admin.p12 ./admin.p12
+chmod 600 admin.p12
+```
+
+Import `admin.p12` into the browser or operating-system certificate store used to access the Web UI. When prompted, enter the certificate password chosen during installation. Then browse to `https://<server-address>:8443/Marti` and accept/configure trust for the server certificate as appropriate. Treat `admin.p12` as a private credential: do not share it or commit it to Git.
+
+## Manage users and ATAK/iTAK packages
+
+Run `tak-user-manager.sh` from `deployment/` after the server is running. It reads the deployment configuration and talks to the `takserver` container. Each user should have a unique, simple name containing only letters, numbers, hyphens, or underscores.
+
+### Create a user and generate a package
+
+```bash
+cd /path/to/TAK-Server/deployment
 sudo ./tak-user-manager.sh create operator1
+```
 
-# Create an admin user
+This creates a client certificate, registers the certificate with TAK Server as a standard user, and writes a deployment package under the extracted release's `user-packages/` directory. The filename is typically `<username>-<server-name>.dp.zip` (for example, `operator1-mytak.dp.zip`). The command prints the full path and certificate password. The ZIP contains the user's `.p12` certificate, the CA truststore, and a connection profile pointing to the configured server address on TLS port `8089`.
+
+To create an administrator certificate for a user instead:
+
+```bash
 sudo ./tak-user-manager.sh create teamlead --admin
+```
 
-# List all users and packages
+Keep the client certificate password available for the user during import. The generated certificate and package are credentials; distribute them only to the intended user over a secure channel.
+
+### Import on ATAK or iTAK
+
+Transfer the generated `.dp.zip` to the device using a secure method. On Android, place it somewhere the app can access (for example, the device's Downloads folder or an accessible SD-card location), then use the app's **Settings → Import → Local SD** flow to select the package. On iTAK/iOS, save the package in Files/Downloads and import it through the app's server/network import flow; the exact menu wording can vary by iTAK version. Enter the certificate password if prompted, then confirm the server connection profile uses the expected reachable address.
+
+### List users and packages
+
+```bash
 sudo ./tak-user-manager.sh list
+```
 
-# Repackage an existing user's certs into a fresh ZIP
+This lists client certificate files and the deployment ZIPs found in `user-packages/`. It is a filesystem-based view of certificates/packages, not a full database audit.
+
+### Repackage an existing user
+
+If the user's certificate already exists and you only need a fresh deployment ZIP (for example, after changing the server address), use:
+
+```bash
 sudo ./tak-user-manager.sh package operator1
+```
 
-# Revoke a user's certificate
+This uses the existing certificate and current deployment settings. It does not create a new account/certificate. If a certificate already exists when running `create`, the script asks whether to regenerate it; answer no to keep it and package it again.
+
+### Revoke a user's certificate
+
+```bash
 sudo ./tak-user-manager.sh delete operator1
 ```
 
-Each `create` command produces a `.dp.zip` file in the `user-packages/` directory containing:
+Confirm the prompt to revoke the certificate on the server. Revocation does not remove or invalidate copies of ZIP files already delivered; securely delete or replace any previously distributed package as part of your credential-revocation process.
 
-| File | Purpose |
-|------|---------|
-| `<username>.p12` | Client certificate and private key |
-| `truststore-<CA>.p12` | CA trust chain for server verification |
-| `config.pref` | ATAK/iTAK/WinTAK connection profile (server address, port, cert paths) |
-| `MANIFEST.xml` | Data package manifest for automatic import |
+## Repository layout
 
-**To deploy to a TAK client:** transfer the `.dp.zip` to the device and import it via Settings > Import > Local SD. The connection profile and certificates are applied automatically.
-
-## File Structure
-
-```
+```text
 TAK-Server/
-├── deploy-tak.sh              # Main deployment script
-├── cleanup.sh                 # Remove containers, volumes, and extracted dirs
-├── tak-user-manager.sh        # User/certificate management
-├── docker-compose.yml         # Reference compose (script generates one per layout)
-├── postgresql.conf            # PostgreSQL config (wal_level=logical)
-├── CoreConfig.xml.template    # Server config template
-└── README.md
+├── README.md
+└── deployment/
+    ├── deploy-tak.sh
+    ├── tak-user-manager.sh
+    ├── cleanup.sh
+    ├── docker-compose.yml
+    ├── postgresql.conf
+    ├── CoreConfig.xml.template
+    └── What_script_does.md
 ```
 
-After deployment, the extracted release directory (e.g. `takserver-docker-5.5-RELEASE-58/`) will contain the running configuration, certificates, logs, and user packages.
 
-## Supported Release Layouts
-
-TAK Server Docker releases have shipped with different Dockerfile directory structures across versions. The deployment script detects and handles all three:
-
-| Layout | Example release | Dockerfile paths |
-|--------|----------------|------------------|
-| **Architecture-split** | `takserver-docker-5.5-RELEASE-58` | `docker/amd64/Dockerfile.takserver`, `docker/arm64/Dockerfile.takserver` |
-| **Hardened** | `takserver-docker-hardened-5.8-RELEASE-92` | `docker/Dockerfile.hardened-takserver`, `docker/Dockerfile.hardened-takserver-db` |
-| **Flat** | Older/custom builds | `docker/Dockerfile.takserver`, `docker/Dockerfile.takserver-db` |
-
-You do not need to know which layout your release uses — the script figures it out and generates the correct `docker-compose.yml` automatically.
-
-## Cleanup
-
-If a deployment fails or you want to start fresh, use the cleanup script:
-
-```bash
-# Standard cleanup — stops containers, removes volumes, deletes extracted directories
-# Keeps Docker images cached so rebuilds are faster
-sudo ./cleanup.sh
-
-# Full cleanup — also removes Docker images and build cache
-sudo ./cleanup.sh --all
-```
-
-The cleanup script will:
-1. Stop and remove TAK Server containers (`takserver`, `takserver-db`)
-2. Remove associated Docker networks and volumes
-3. Delete all extracted release directories (`takserver-docker-*`)
-4. Remove generated config files
-5. With `--all`: remove TAK Docker images and prune the build cache
-
-It will ask for confirmation before deleting anything, and separately prompts before removing `user-packages/` (which contains user certificate ZIPs you may want to keep).
-
-## Docker Commands
-
-All Docker commands should be run from inside the extracted release directory (the path is shown at the end of deployment).
-
-```bash
-cd /path/to/takserver-docker-X.X-RELEASE
-
-# Stop the server
-docker compose down
-
-# Start the server
-docker compose up -d
-
-# View live logs
-docker logs -f takserver
-
-# Shell into the TAK Server container
-docker exec -it takserver bash
-
-# Shell into the database container
-docker exec -it takserver-db bash
-```
-
-## PostgreSQL Logical Replication
-
-The database is configured with `wal_level = logical`, enabling:
-
-- Logical replication to external databases
-- Change data capture (CDC) for external services
-- Real-time event streaming from the `cot` database
-
-This is set intentionally so that additional services (such as automated user provisioning or analytics) can subscribe to database changes without modifying the TAK Server itself.
-
-Connect to the database directly:
-
-```bash
-docker exec -it takserver-db psql -U martiuser -d cot
-```
-
-## Ports
-
-| Port | Protocol | Service |
-|------|----------|---------|
-| 5432 | TCP | PostgreSQL (internal, not exposed to host by default) |
-| 8089 | TCP/TLS | Client connections (ATAK/iTAK/WinTAK) |
-| 8443 | HTTPS | Web UI and API |
-| 8444 | HTTPS | Federation HTTPS |
-| 8446 | HTTPS | Certificate enrollment |
-| 9000 | TCP | Federation v1 |
-| 9001 | TCP | Federation v2 |
-
-If exposing these ports to the internet, use a VPN or ensure your firewall rules are locked down. Not all ports run secure protocols.
-
-## Troubleshooting
-
-| Problem | Solution |
-|---------|----------|
-| `Permission denied` when running the script | Run with `sudo` |
-| `Docker is not installed` | Install Docker Engine: https://docs.docker.com/engine/install/ |
-| `Docker Compose is not available` | Install the compose plugin: `sudo apt install docker-compose-plugin` |
-| Port already in use | Stop the conflicting service, or run `docker compose down` if a previous deployment is still running |
-| Build fails on ARM64 | Ensure you have at least 4 GB free RAM and 2 GB free disk space |
-| `Could not depsolve transaction` / openssl-libs filtered | Known UBI 10 issue — the script auto-patches Dockerfiles with `--nobest` to work around it. Update to the latest `deploy-tak.sh` |
-| TAK Server not starting after build | Check logs: `docker logs takserver`. The most common cause is a misconfigured `CoreConfig.xml` — re-run the script |
-| Certificates not working | Verify `cert-metadata.sh` values are correct. Country must be a valid 2-letter code |
-| Cannot reach web UI | Check that port 8443 is open in your firewall and that you have imported `admin.p12` into your browser |
-| `Dockerfile not found` during build | Your release uses a different Dockerfile layout than expected. Update to the latest `deploy-tak.sh` which auto-detects all layouts |
-
-## Credits
-
-Built from learnings of:
-- [Cloud-RF/tak-server](https://github.com/Cloud-RF/tak-server) - Docker wrapper
-- [myTeckNet/installTAK](https://github.com/myTeckNet/installTAK) - Installation wizard
+For the complete command reference and troubleshooting guide, see [User MAanager](./deployment/User%20MAanager).

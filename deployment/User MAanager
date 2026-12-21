@@ -1,0 +1,122 @@
+﻿# TAK User Manager — command guide
+
+This guide explains how to use `tak-user-manager.sh` to issue client certificates, create deployment ZIPs for ATAK/iTAK, review packages, and revoke a certificate.
+
+## Before you start
+
+1. Complete the server deployment using `deploy-tak.sh`.
+2. Confirm the `takserver` Docker container is running.
+3. Run commands from the repository's `deployment/` folder. The deployment script installs a `.tak-deploy.conf` file there; the user manager uses it to find the extracted TAK release and its server settings.
+4. Use `sudo` (the script needs Docker access and reads/writes certificate files).
+
+```bash
+cd /path/to/TAK-Server/deployment
+sudo docker ps --filter name=takserver
+```
+
+The generated certificates and ZIP files contain private credentials. Store them securely and give each package only to its intended user.
+
+## Command summary
+
+```text
+sudo ./tak-user-manager.sh create <username> [--admin]
+sudo ./tak-user-manager.sh package <username>
+sudo ./tak-user-manager.sh list
+sudo ./tak-user-manager.sh delete <username>
+```
+
+To print the built-in usage and examples:
+
+```bash
+sudo ./tak-user-manager.sh
+```
+
+Valid usernames contain only letters, numbers, hyphens, and underscores. Examples: `operator1`, `team-lead`, `field_team`. Avoid spaces and punctuation.
+
+## Create a standard user
+
+```bash
+sudo ./tak-user-manager.sh create operator1
+```
+
+The script:
+
+1. Generates a client certificate inside the TAK Server container.
+2. Registers the certificate with TAK Server as a standard user.
+3. Builds a client deployment ZIP using the configured server address, TLS port, and certificate password.
+4. Saves the ZIP under the extracted release's `user-packages/` directory.
+
+The resulting package name is:
+
+```text
+<username>-<TAK_SERVER_NAME>.dp.zip
+```
+
+For example, a user named `operator1` on a server named `fieldtak` gets `operator1-fieldtak.dp.zip`.
+
+The package includes the user's `.p12` client certificate, an available CA truststore, and the `config.pref` connection profile. The connection profile is populated with the configured server address on port `8089` using TLS. The script prints the full output path and certificate password after packaging.
+
+## Create an admin user
+
+```bash
+sudo ./tak-user-manager.sh create teamlead --admin
+```
+
+This creates a certificate and registers it with the TAK Server admin role. Use the admin option only when the person needs administrative privileges; regular clients should be created without `--admin`.
+
+## Import the ZIP on ATAK or iTAK
+
+1. Securely copy the generated `.dp.zip` to the user's device.
+2. On Android/ATAK, save it in a location accessible to ATAK (for example, Downloads or an accessible SD-card location), then import it with **Settings → Import → Local SD**.
+3. On iTAK/iOS, save the ZIP in Files/Downloads and use iTAK's server/network import workflow. Menu names can vary by app version.
+4. Enter the certificate password from the deployment configuration if requested.
+5. Check that the imported server address is reachable from the device and that the connection uses TLS port `8089`.
+
+If the package imports but does not connect, check the configured host address, firewall/routing to TCP `8089`, server logs, and whether the device trusts the server CA. Recreate the package after changing the configured address so its connection profile is refreshed.
+
+## Repackage an existing certificate
+
+```bash
+sudo ./tak-user-manager.sh package operator1
+```
+
+Use this when the certificate already exists but you need a new ZIP, such as after changing the server address. It does not create a certificate or change the user's role. The output goes to the same `user-packages/` directory and uses the same filename pattern; an existing package with that filename is replaced.
+
+If `create` reports that a certificate already exists, it asks whether to regenerate and repackage it. Answer `n` to preserve the certificate; then run `package <username>` to build a package from it. Regeneration replaces the existing certificate, so only do it intentionally and redistribute the new package.
+
+## List certificates and packages
+
+```bash
+sudo ./tak-user-manager.sh list
+```
+
+The output shows client `.p12` files found in the server container and deployment ZIPs found under `user-packages/`. This is a convenient file/package listing, not a complete audit of TAK Server database accounts or certificate revocation status.
+
+## Revoke a user certificate
+
+```bash
+sudo ./tak-user-manager.sh delete operator1
+```
+
+The script asks for confirmation before requesting revocation from TAK Server. Enter `y` to continue or `n` to cancel. The command does not delete old ZIP files or copies already sent to users. After revocation, remove unneeded local packages securely and ensure recipients stop using the revoked certificate. Generate a new certificate/package with `create` if the user should regain access.
+
+## Where files are stored
+
+The extracted TAK release directory is selected during deployment and its path is recorded in `.tak-deploy.conf`.
+
+- Server-side client certificates: `<release>/tak/certs/files/<username>.p12`
+- Deployment packages: `<release>/user-packages/<username>-<server-name>.dp.zip`
+- User-manager configuration: `deployment/.tak-deploy.conf`
+
+Do not add `.tak-deploy.conf`, client certificates, package ZIPs, or certificate passwords to source control.
+
+## Troubleshooting
+
+| Message / symptom | What to check |
+| --- | --- |
+| Config not found | Run `deploy-tak.sh` first; run the user manager from `deployment/` so it can locate `.tak-deploy.conf`. |
+| TAK Server container is not running | Start the server from the extracted release directory with `docker compose up -d`, then retry. |
+| Invalid username | Use only ASCII letters, numbers, hyphens, and underscores. |
+| No certificate found when packaging | Create the user first, and verify the expected `.p12` exists in the release certificate directory. |
+| ZIP cannot connect | Confirm the package has the current server address, the device can reach TCP `8089`, and the server is running. |
+| Certificate password rejected | Use the certificate password configured during deployment, not the database password. |
